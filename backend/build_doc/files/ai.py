@@ -145,23 +145,32 @@ class OllamaClient:
 OPENROUTER_BASE_URL = 'https://openrouter.ai/api/v1'
 OPENROUTER_MODEL = _env('OPENROUTER_MODEL', 'qwen/qwen3.8-27b:free') or 'qwen/qwen3.8-27b:free'
 OPENROUTER_API_KEY = _env('OPENROUTER_API_KEY')
+
+YANDEX_BASE_URL = 'https://ai.api.cloud.yandex.net/v1'
+YANDEX_FOLDER_ID = _env('YANDEX_FOLDER_ID')
+YANDEX_API_KEY = _env('YANDEX_API_KEY')
+YANDEX_MODEL = _env('YANDEX_MODEL', 'qwen3-235b-a22b-fp8/latest') or 'qwen3-235b-a22b-fp8/latest'
+
 AI_PROVIDER = (_env('AI_PROVIDER', 'ollama') or 'ollama').lower()
 
 
-class OpenRouterClient:
-    """Клиент OpenRouter (OpenAI-совместимый API). Есть бесплатные модели Qwen с суффиксом :free.
+class OpenAICompatibleClient:
+    """Клиент для любого сервиса с OpenAI-совместимым chat/completions API."""
 
-    Ключ создаётся на https://openrouter.ai/keys и передаётся в OPENROUTER_API_KEY.
-    """
+    provider_name = 'Провайдер'
+    key_hint = 'API-ключ'
 
-    def __init__(self, model=None, timeout=None, api_key=None):
-        self.base_url = OPENROUTER_BASE_URL
-        self.model = model or OPENROUTER_MODEL
+    def __init__(self, base_url, model, api_key, timeout=None):
+        self.base_url = base_url.rstrip('/')
+        self.model = model
+        self.api_key = api_key
         self.timeout = timeout or OLLAMA_TIMEOUT
-        self.api_key = OPENROUTER_API_KEY if api_key is None else api_key
+
+    def _auth_header(self):
+        return f'Bearer {self.api_key}'
 
     def is_available(self):
-        # Проверка сети здесь не нужна: ошибки ключа/лимитов придут при анализе.
+        # Проверка сети не делается: ошибки ключа/лимитов придут при анализе.
         return bool(self.api_key)
 
     def generate(self, prompt, system=None, json_mode=False):
@@ -171,45 +180,86 @@ class OpenRouterClient:
         messages.append({'role': 'user', 'content': prompt})
         payload = {'model': self.model, 'messages': messages, 'temperature': 0.2}
 
-        headers = {'Content-Type': 'application/json', 'Authorization': f'Bearer {self.api_key}'}
+        headers = {'Content-Type': 'application/json', 'Authorization': self._auth_header()}
         request = urllib.request.Request(
             f'{self.base_url}/chat/completions',
             data=json.dumps(payload).encode('utf-8'),
             headers=headers,
             method='POST',
         )
+        name = self.provider_name
         try:
             with urllib.request.urlopen(request, timeout=self.timeout) as response:
                 body = json.loads(response.read().decode('utf-8'))
         except urllib.error.HTTPError as exc:
             detail = OllamaClient._error_detail(exc)
             if exc.code in (401, 403):
-                raise AIServiceError(f'OpenRouter отклонил ключ (OPENROUTER_API_KEY). Ответ: {detail}')
+                raise AIServiceError(f'{name} отклонил {self.key_hint}. Проверьте ключ и права. Ответ: {detail}')
             if exc.code == 402:
-                raise AIServiceError(f'OpenRouter: недостаточно кредитов для модели. Ответ: {detail}')
+                raise AIServiceError(f'{name}: недостаточно средств или кредитов. Ответ: {detail}')
             if exc.code == 404:
-                raise AIServiceError(f'OpenRouter: модель «{self.model}» не найдена. Ответ: {detail}')
+                raise AIServiceError(f'{name}: модель «{self.model}» не найдена. Проверьте имя модели. Ответ: {detail}')
             if exc.code == 429:
-                raise AIServiceError(
-                    'OpenRouter: превышен лимит бесплатных запросов (около 20 в минуту и 50 в сутки). '
-                    'Подождите и попробуйте снова.'
-                )
-            raise AIServiceError(f'OpenRouter вернул ошибку HTTP {exc.code}: {detail}')
+                raise AIServiceError(f'{name}: превышен лимит запросов. Подождите и попробуйте снова.')
+            raise AIServiceError(f'{name} вернул ошибку HTTP {exc.code}: {detail}')
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
-            raise AIServiceError(f'Не удалось подключиться к OpenRouter: {exc}')
+            raise AIServiceError(f'Не удалось подключиться к {name}: {exc}')
         except json.JSONDecodeError:
-            raise AIServiceError('OpenRouter вернул некорректный ответ.')
+            raise AIServiceError(f'{name} вернул некорректный ответ.')
 
         try:
             return body['choices'][0]['message']['content'] or ''
         except (KeyError, IndexError, TypeError):
-            raise AIServiceError('OpenRouter вернул ответ без текста.')
+            raise AIServiceError(f'{name} вернул ответ без текста.')
+
+
+class OpenRouterClient(OpenAICompatibleClient):
+    """OpenRouter. Есть бесплатные модели с суффиксом :free. Может быть недоступен без VPN в РФ."""
+
+    provider_name = 'OpenRouter'
+    key_hint = 'ключ OPENROUTER_API_KEY'
+
+    def __init__(self, model=None, timeout=None, api_key=None):
+        super().__init__(
+            OPENROUTER_BASE_URL,
+            model or OPENROUTER_MODEL,
+            OPENROUTER_API_KEY if api_key is None else api_key,
+            timeout,
+        )
+
+
+class YandexAIClient(OpenAICompatibleClient):
+    """Яндекс AI Studio: открытые модели Qwen в России, без VPN.
+
+    Модель адресуется URI вида gpt://<folder_id>/<модель>. Ключ создаётся в AI Studio.
+    """
+
+    provider_name = 'Яндекс AI Studio'
+    key_hint = 'ключ YANDEX_API_KEY'
+
+    def __init__(self, model=None, timeout=None, api_key=None, folder_id=None):
+        folder = YANDEX_FOLDER_ID if folder_id is None else folder_id
+        name = model or YANDEX_MODEL
+        if not name.startswith('gpt://'):
+            name = f'gpt://{folder}/{name}'
+        super().__init__(
+            YANDEX_BASE_URL,
+            name,
+            YANDEX_API_KEY if api_key is None else api_key,
+            timeout,
+        )
+        self.folder_id = folder
+
+    def is_available(self):
+        return bool(self.api_key and self.folder_id)
 
 
 def get_ai_client():
-    """Возвращает клиент выбранного провайдера: AI_PROVIDER=ollama (по умолчанию) или openrouter."""
+    """Клиент выбранного провайдера: AI_PROVIDER = ollama (по умолчанию) | openrouter | yandex."""
     if AI_PROVIDER == 'openrouter':
         return OpenRouterClient()
+    if AI_PROVIDER == 'yandex':
+        return YandexAIClient()
     return OllamaClient()
 
 

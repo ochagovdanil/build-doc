@@ -7,7 +7,7 @@ from django.test import TestCase, override_settings
 from rest_framework.test import APIClient
 
 from .ai import (
-    AIServiceError, OllamaClient, OpenRouterClient, _extract_ifc, analyze_document, extract_text,
+    AIServiceError, OllamaClient, OpenRouterClient, YandexAIClient, _extract_ifc, analyze_document, extract_text,
 )
 from .models import UserFile
 
@@ -258,3 +258,37 @@ class ProviderSelectionTests(TestCase):
         from . import ai
         with mock.patch.object(ai, 'AI_PROVIDER', 'openrouter'):
             self.assertIsInstance(ai.get_ai_client(), OpenRouterClient)
+
+
+class YandexAIClientTests(TestCase):
+    def _fake_response(self, content):
+        body = json.dumps({'choices': [{'message': {'content': content}}]}).encode('utf-8')
+        response = mock.MagicMock()
+        response.read.return_value = body
+        response.__enter__.return_value = response
+        return response
+
+    def test_model_uri_and_endpoint(self):
+        client = YandexAIClient(model='qwen3-235b-a22b-fp8/latest', api_key='ya-key', folder_id='b1gfolder')
+        self.assertEqual(client.model, 'gpt://b1gfolder/qwen3-235b-a22b-fp8/latest')
+        self.assertTrue(client.is_available())
+        with mock.patch('urllib.request.urlopen', return_value=self._fake_response('ok')) as urlopen:
+            answer = client.generate('привет')
+        request = urlopen.call_args[0][0]
+        self.assertEqual(request.full_url, 'https://ai.api.cloud.yandex.net/v1/chat/completions')
+        self.assertEqual(request.get_header('Authorization'), 'Bearer ya-key')
+        sent = json.loads(request.data.decode('utf-8'))
+        self.assertEqual(sent['model'], 'gpt://b1gfolder/qwen3-235b-a22b-fp8/latest')
+        self.assertEqual(answer, 'ok')
+
+    def test_full_uri_is_kept(self):
+        client = YandexAIClient(model='gpt://f1/qwen3-235b-a22b-fp8/latest', api_key='k', folder_id='f1')
+        self.assertEqual(client.model, 'gpt://f1/qwen3-235b-a22b-fp8/latest')
+
+    def test_missing_folder_is_not_available(self):
+        self.assertFalse(YandexAIClient(api_key='k', folder_id='').is_available())
+
+    def test_yandex_provider_selected(self):
+        from . import ai
+        with mock.patch.object(ai, 'AI_PROVIDER', 'yandex'):
+            self.assertIsInstance(ai.get_ai_client(), YandexAIClient)
