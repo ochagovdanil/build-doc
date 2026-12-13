@@ -3,8 +3,8 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from .ai import AIServiceError, analyze_document, extract_text, get_ai_client
-from .models import UserFile
+from .ai import AIServiceError, analyze_document, extract_text, get_ai_client, summarize_project
+from .models import Project, UserFile
 
 
 class FileAiAnalysisView(APIView):
@@ -43,3 +43,22 @@ class AiStatusView(APIView):
             'model': client.model,
             'base_url': client.base_url,
         })
+
+
+class ProjectAiSummaryView(APIView):
+    """POST /api/files/projects/<id>/ai_summary/ — саммари проекта по всем его документам."""
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, project_id):
+        try:
+            project = Project.objects.get(pk=project_id, owner=request.user)
+        except Project.DoesNotExist:
+            return Response({'error': 'Проект не найден'}, status=status.HTTP_404_NOT_FOUND)
+
+        try:
+            result = summarize_project(project, client=get_ai_client())
+        except AIServiceError as exc:
+            code = status.HTTP_422_UNPROCESSABLE_ENTITY if 'нет документов' in str(exc) else status.HTTP_503_SERVICE_UNAVAILABLE
+            return Response({'error': str(exc)}, status=code)
+
+        return Response(result)

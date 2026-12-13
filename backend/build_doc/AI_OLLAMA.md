@@ -84,7 +84,9 @@ ollama serve            # слушает http://localhost:11434
 
 - `POST /api/files/ai/analyze/<id>/` — анализ файла. Ответ: `summary`, `suggested_stage`, `stage_reason`, `keywords`, `model`.
   Коды ошибок: `404` — файла нет, `422` — текст не извлечён, `503` — Ollama недоступна.
-- `GET /api/files/ai/status/` — доступность Ollama и имя модели.
+- `POST /api/files/projects/<id>/ai_summary/` — саммари проекта: о чём объект, какие документы есть и для чего, покрытые этапы, чего может не хватать. Ответ: `overview`, `documents`, `stages_covered`, `missing_documents`, `notes`.
+  Коды ошибок: `404` — проекта нет или он чужой, `422` — в проекте нет документов, `503` — ИИ недоступен.
+- `GET /api/files/ai/status/` — доступность ИИ и имя модели.
 
 ## Тесты
 

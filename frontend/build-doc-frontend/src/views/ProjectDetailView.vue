@@ -38,6 +38,41 @@
 			</button>
 		</div>
 
+		<!-- Саммари проекта (ИИ) -->
+		<div v-if="aiError" class="ai-error">{{ aiError }}</div>
+		<div v-if="summary" class="ai-summary">
+			<div class="ai-summary-header">
+				<h2>Саммари проекта</h2>
+				<button @click="summary = null" class="ai-close-btn">Скрыть</button>
+			</div>
+			<p class="ai-overview">{{ summary.overview }}</p>
+			<h3>Документы и их назначение</h3>
+			<ul class="ai-list">
+				<li v-for="(doc, i) in summary.documents" :key="i">
+					<strong>{{ doc.title }}</strong><span v-if="doc.purpose"> — {{ doc.purpose }}</span>
+				</li>
+			</ul>
+			<p v-if="summary.stages_covered.length">
+				<strong>Покрытые этапы:</strong> {{ summary.stages_covered.join(', ') }}
+			</p>
+			<div v-if="summary.missing_documents.length" class="ai-missing">
+				<strong>Возможно, не хватает:</strong>
+				<ul class="ai-list">
+					<li v-for="(item, i) in summary.missing_documents" :key="'m' + i">{{ item }}</li>
+				</ul>
+			</div>
+			<div v-if="summary.notes.length">
+				<strong>Замечания:</strong>
+				<ul class="ai-list">
+					<li v-for="(note, i) in summary.notes" :key="'n' + i">{{ note }}</li>
+				</ul>
+			</div>
+			<p class="ai-meta">
+				Документов: {{ summary.files_count }}, с текстом для анализа: {{ summary.files_with_text }}.
+				Модель: {{ summary.model }}
+			</p>
+		</div>
+
 		<div class="files-header">
 			<h2>Файлы в проекте</h2>
 			<div class="filter-and-actions">
@@ -57,6 +92,13 @@
 					</button>
 					<button @click="exportToExcel" class="export-btn">
 						Выгрузить в Excel
+					</button>
+					<button
+						@click="runProjectSummary"
+						class="ai-summary-btn"
+						:disabled="aiLoading || project.project_files.length === 0"
+					>
+						{{ aiLoading ? 'Анализ...' : 'Саммари проекта (ИИ)' }}
 					</button>
 				</div>
 			</div>
@@ -107,6 +149,9 @@ const availableFiles = ref([]);
 const selectedFileId = ref('');
 const fileSearch = ref('');
 const selectedStage = ref('');
+const summary = ref(null);
+const aiLoading = ref(false);
+const aiError = ref('');
 
 const stageOptions = [
 	{ value: 'preproject', label: 'Предпроектная подготовка' },
@@ -200,6 +245,26 @@ const removeFile = async fileId => {
 		await loadProject();
 	} catch (e) {
 		alert('Ошибка при удалении файла из проекта');
+	}
+};
+
+const runProjectSummary = async () => {
+	aiLoading.value = true;
+	aiError.value = '';
+	summary.value = null;
+	try {
+		const token = localStorage.getItem('access');
+		const response = await axios.post(
+			`http://localhost:8000/api/files/projects/${route.params.id}/ai_summary/`,
+			{},
+			{ headers: { Authorization: `Bearer ${token}` } },
+		);
+		summary.value = response.data;
+	} catch (e) {
+		aiError.value =
+			e.response?.data?.error || 'Не удалось составить саммари. Проверьте настройки ИИ и запуск сервера.';
+	} finally {
+		aiLoading.value = false;
 	}
 };
 
@@ -624,4 +689,72 @@ h2 {
 		align-items: flex-start;
 	}
 }
+/* AI SUMMARY */
+
+.ai-summary-btn {
+	background: #6750a4;
+	color: #fff;
+}
+
+.ai-summary-btn:disabled {
+	opacity: 0.6;
+	cursor: not-allowed;
+}
+
+.ai-summary {
+	margin: 16px 0 24px;
+	padding: 20px 24px;
+	background: #f7f2fa;
+	border-radius: 12px;
+	font-size: 14px;
+	line-height: 1.5;
+}
+
+.ai-summary-header {
+	display: flex;
+	justify-content: space-between;
+	align-items: center;
+}
+
+.ai-summary h3 {
+	font-size: 15px;
+	margin: 14px 0 6px;
+}
+
+.ai-overview {
+	margin: 0 0 8px;
+}
+
+.ai-list {
+	margin: 0;
+	padding-left: 20px;
+}
+
+.ai-missing {
+	margin-top: 10px;
+	color: #8c4a00;
+}
+
+.ai-meta {
+	font-size: 12px;
+	color: #5f6368;
+	margin-top: 12px;
+}
+
+.ai-error {
+	margin: 12px 0;
+	color: #b3261e;
+	font-size: 14px;
+}
+
+.ai-close-btn {
+	height: 32px;
+	padding: 0 14px;
+	border: none;
+	border-radius: 999px;
+	background: #ece6f0;
+	color: #4f378b;
+	cursor: pointer;
+}
+
 </style>

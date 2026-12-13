@@ -8,8 +8,9 @@ from rest_framework.test import APIClient
 
 from .ai import (
     AIServiceError, OllamaClient, OpenRouterClient, YandexAIClient, _extract_ifc, analyze_document, extract_text,
+    summarize_project,
 )
-from .models import UserFile
+from .models import UserFile, Project, ProjectFile
 
 FAKE_MODEL_ANSWER = json.dumps({
     'summary': 'Пояснительная записка к проекту жилого дома.',
@@ -292,3 +293,59 @@ class YandexAIClientTests(TestCase):
         from . import ai
         with mock.patch.object(ai, 'AI_PROVIDER', 'yandex'):
             self.assertIsInstance(ai.get_ai_client(), YandexAIClient)
+
+
+PROJECT_ANSWER = json.dumps({
+    'overview': 'Жилой дом на 5 этажей.',
+    'documents': [{'title': 'Записка', 'purpose': 'Описывает проектные решения'}, 'Смета'],
+    'stages_covered': ['Проектирование'],
+    'missing_documents': ['Акт освидетельствования скрытых работ'],
+    'notes': [],
+})
+
+
+@override_settings(MEDIA_ROOT='/tmp/build_doc_test_media')
+class ProjectSummaryTests(TestCase):
+    def setUp(self):
+        self.user = User.objects.create_user(username='pm', email='pm@example.com', password='pass-12345')
+        self.project = Project.objects.create(owner=self.user, name='Дом на Ленина')
+        self.file1 = UserFile.objects.create(
+            owner=self.user, title='Пояснительная записка', stage='design',
+            file=SimpleUploadedFile('zap.txt', 'Записка о доме'.encode('utf-8')))
+        self.file2 = UserFile.objects.create(
+            owner=self.user, title='Чертёж.dwg', stage='design',
+            file=SimpleUploadedFile('plan.dwg', b'\x00binary'))
+        ProjectFile.objects.create(project=self.project, file=self.file1)
+        ProjectFile.objects.create(project=self.project, file=self.file2)
+        self.api = APIClient()
+        self.api.force_authenticate(self.user)
+
+    def test_summary_contains_documents_and_excerpts(self):
+        client = FakeClient(PROJECT_ANSWER)
+        result = summarize_project(self.project, client=client)
+        prompt = client.prompts[0]
+        self.assertIn('Пояснительная записка', prompt)
+        self.assertIn('Чертёж.dwg', prompt)
+        self.assertIn('Записка о доме', prompt)
+        self.assertEqual(result['overview'], 'Жилой дом на 5 этажей.')
+        self.assertEqual(result['documents'][0]['purpose'], 'Описывает проектные решения')
+        self.assertEqual(result['documents'][1], {'title': 'Смета', 'purpose': ''})
+        self.assertEqual(result['files_count'], 2)
+        self.assertEqual(result['files_with_text'], 1)
+
+    def test_endpoint_returns_summary(self):
+        with mock.patch('files.ai_views.get_ai_client', return_value=FakeClient(PROJECT_ANSWER)):
+            response = self.api.post(f'/api/files/projects/{self.project.id}/ai_summary/')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data['project_name'], 'Дом на Ленина')
+
+    def test_empty_project_returns_422(self):
+        empty = Project.objects.create(owner=self.user, name='Пустой')
+        response = self.api.post(f'/api/files/projects/{empty.id}/ai_summary/')
+        self.assertEqual(response.status_code, 422)
+
+    def test_other_users_project_returns_404(self):
+        other = User.objects.create_user(username='x', email='x@example.com', password='pass-12345')
+        foreign = Project.objects.create(owner=other, name='Чужой')
+        response = self.api.post(f'/api/files/projects/{foreign.id}/ai_summary/')
+        self.assertEqual(response.status_code, 404)

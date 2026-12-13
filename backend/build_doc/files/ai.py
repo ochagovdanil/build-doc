@@ -418,3 +418,110 @@ def analyze_document(title, text, client=None):
         'keywords': [str(k) for k in keywords][:7],
         'model': client.model,
     }
+
+
+# ---------------------------------------------------------------------------
+# Саммари по проекту (строительному объекту)
+# ---------------------------------------------------------------------------
+
+# Бюджет символов на весь проект и на один документ.
+PROJECT_CONTEXT_CHARS = 24000
+PER_FILE_CHARS = 2500
+
+
+def build_project_context(project):
+    """Собирает текст проекта: список всех документов и выдержки из них в пределах бюджета."""
+    project_files = list(project.project_files.select_related('file').order_by('added_at'))
+    lines = [f'Документов в проекте: {len(project_files)}']
+    stage_labels = dict(UserFile.STAGE_CHOICES)
+    excerpts = []
+    budget = PROJECT_CONTEXT_CHARS
+
+    for index, pf in enumerate(project_files, start=1):
+        f = pf.file
+        stage = stage_labels.get(f.stage, f.stage)
+        lines.append(f'{index}. «{f.title}» (этап: {stage}, файл: {f.file.name.rsplit("/", 1)[-1]})')
+
+        if budget <= 0:
+            continue
+        text = extract_text(f)
+        if not text:
+            continue
+        excerpt = text[:min(PER_FILE_CHARS, budget)]
+        budget -= len(excerpt)
+        excerpts.append(f'--- Документ «{f.title}» ---\n{excerpt}')
+
+    if not excerpts:
+        excerpts_text = 'Текст из документов извлечь не удалось (поддерживаются TXT, PDF, DOCX, IFC).'
+    else:
+        excerpts_text = '\n\n'.join(excerpts)
+
+    return {
+        'project_name': project.name,
+        'documents_list': '\n'.join(lines),
+        'excerpts': excerpts_text,
+        'files_count': len(project_files),
+        'excerpted_count': len(excerpts),
+    }
+
+
+PROJECT_SUMMARY_PROMPT_TEMPLATE = """Ты помогаешь инженеру, который ведёт строительный объект в системе информационного сопровождения.
+По списку документов проекта и выдержкам из них составь саммари проекта.
+
+Верни JSON со следующими полями:
+- "overview": о чём проект (объект, назначение, что известно по документам), 4–6 предложений;
+- "documents": список объектов {{"title": "название документа", "purpose": "для чего нужен этот документ"}};
+- "stages_covered": список этапов строительства, которые покрыты документами (используй названия этапов из списка документов);
+- "missing_documents": список типов документов, которых не хватает для полноты проекта (только если это очевидно);
+- "notes": краткие замечания (противоречия, неполные данные), можно пустой список.
+
+Название проекта: {project_name}
+
+Список документов ({files_count} шт.):
+{documents_list}
+
+Выдержки из документов:
+\"\"\"
+{excerpts}
+\"\"\"
+"""
+
+
+def summarize_project(project, client=None):
+    """Возвращает саммари проекта: о чём он, какие документы есть и для чего."""
+    context = build_project_context(project)
+    if context['files_count'] == 0:
+        raise AIServiceError('В проекте нет документов для анализа.')
+
+    client = client or get_ai_client()
+    prompt = PROJECT_SUMMARY_PROMPT_TEMPLATE.format(**context)
+    raw = client.generate(prompt, system=SYSTEM_PROMPT, json_mode=True)
+    data = _parse_json_object(raw)
+
+    def as_list(value):
+        if not value:
+            return []
+        return value if isinstance(value, list) else [value]
+
+    documents = []
+    for item in as_list(data.get('documents')):
+        if isinstance(item, dict):
+            documents.append({
+                'title': str(item.get('title', '')).strip(),
+                'purpose': str(item.get('purpose', '')).strip(),
+            })
+        else:
+            documents.append({'title': str(item).strip(), 'purpose': ''})
+
+    return {
+        'project_id': project.id,
+        'project_name': project.name,
+        'overview': str(data.get('overview', '')).strip(),
+        'documents': documents,
+        'stages_covered': [str(x) for x in as_list(data.get('stages_covered'))],
+        'missing_documents': [str(x) for x in as_list(data.get('missing_documents'))],
+        'notes': [str(x) for x in as_list(data.get('notes'))],
+        'files_count': context['files_count'],
+        'files_with_text': context['excerpted_count'],
+        'model': client.model,
+    }
