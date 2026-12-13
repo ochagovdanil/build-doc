@@ -438,3 +438,45 @@ class MissingDocumentsFilterTests(TestCase):
         from .ai import clean_missing_documents
         self.assertEqual(clean_missing_documents(None), [])
         self.assertEqual(clean_missing_documents([]), [])
+
+
+class StructuredAnswerTests(TestCase):
+    def test_document_analysis_returns_new_fields(self):
+        answer = json.dumps({
+            'summary': 'Акт скрытых работ.',
+            'doc_type': 'акт',
+            'key_facts': [{'label': 'Дата', 'value': '10.11.2026'}, 'Вид работ: армирование'],
+            'participants': ['Иванов А. С., прораб', 'Иванов А. С., прораб'],
+            'action_items': [],
+            'keywords': ['акт', 'арматура'],
+        })
+        result = analyze_document('Акт', 'текст', client=FakeClient(answer))
+        self.assertEqual(result['doc_type'], 'акт')
+        self.assertEqual(result['key_facts'][0], {'label': 'Дата', 'value': '10.11.2026'})
+        self.assertEqual(result['key_facts'][1], {'label': '', 'value': 'Вид работ: армирование'})
+        self.assertEqual(result['participants'], ['Иванов А. С., прораб'])
+        self.assertEqual(result['action_items'], [])
+
+    @override_settings(MEDIA_ROOT='/tmp/build_doc_test_media')
+    def test_project_summary_returns_new_fields(self):
+        answer = json.dumps({
+            'overview': 'Дом.', 'current_status': 'Фундамент армирован.',
+            'key_facts': [{'label': 'Этажность', 'value': '5', 'source': 'Записка'}],
+            'deadlines': [{'what': 'Заключение экспертизы', 'when': 'до 20.11.2027'}],
+            'participants': ['Заказчик ООО «Ромашка»'],
+            'documents': [], 'stages_covered': ['Проектирование'], 'missing_documents': [],
+            'open_issues': ['Класс бетона в записке и смете разный'],
+            'next_steps': ['Передать акт на подпись'],
+        })
+        user = User.objects.create_user(username='sumfields', email='sf@example.com', password='pass-12345')
+        project = Project.objects.create(owner=user, name='Тест')
+        f = UserFile.objects.create(owner=user, title='Записка', stage='design',
+                                    file=SimpleUploadedFile('z.txt', 'Пять этажей.'.encode('utf-8')))
+        ProjectFile.objects.create(project=project, file=f)
+        result = summarize_project(project, client=FakeClient(answer))
+        self.assertEqual(result['current_status'], 'Фундамент армирован.')
+        self.assertEqual(result['key_facts'][0]['source'], 'Записка')
+        self.assertEqual(result['deadlines'][0], {'what': 'Заключение экспертизы', 'when': 'до 20.11.2027'})
+        self.assertEqual(result['open_issues'], ['Класс бетона в записке и смете разный'])
+        self.assertEqual(result['next_steps'], ['Передать акт на подпись'])
+        self.assertNotIn('notes', result)

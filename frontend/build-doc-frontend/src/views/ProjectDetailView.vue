@@ -79,6 +79,34 @@
 				<button @click="summary = null" class="ai-close-btn">Скрыть</button>
 			</div>
 			<p class="ai-overview">{{ summary.overview }}</p>
+			<p v-if="summary.current_status"><strong>Где объект сейчас:</strong> {{ summary.current_status }}</p>
+
+			<div v-if="summary.key_facts.length">
+				<h3>Ключевые параметры</h3>
+				<ul class="ai-list">
+					<li v-for="(fact, i) in summary.key_facts" :key="'f' + i">
+						<span v-if="fact.label"><strong>{{ fact.label }}:</strong> </span>{{ fact.value }}
+						<span v-if="fact.source" class="ai-excerpt"> ({{ fact.source }})</span>
+					</li>
+				</ul>
+			</div>
+
+			<div v-if="summary.deadlines.length">
+				<h3>Сроки и даты</h3>
+				<ul class="ai-list">
+					<li v-for="(d, i) in summary.deadlines" :key="'d' + i">
+						{{ d.what }}<span v-if="d.when"> — {{ d.when }}</span>
+					</li>
+				</ul>
+			</div>
+
+			<div v-if="summary.participants.length">
+				<h3>Участники</h3>
+				<ul class="ai-list">
+					<li v-for="(p, i) in summary.participants" :key="'p' + i">{{ p }}</li>
+				</ul>
+			</div>
+
 			<h3>Документы и их назначение</h3>
 			<ul class="ai-list">
 				<li v-for="(doc, i) in summary.documents" :key="i">
@@ -94,10 +122,16 @@
 					<li v-for="(item, i) in summary.missing_documents" :key="'m' + i">{{ item }}</li>
 				</ul>
 			</div>
-			<div v-if="summary.notes.length">
-				<strong>Замечания:</strong>
+			<div v-if="summary.open_issues.length" class="ai-issues">
+				<strong>Открытые вопросы и противоречия:</strong>
 				<ul class="ai-list">
-					<li v-for="(note, i) in summary.notes" :key="'n' + i">{{ note }}</li>
+					<li v-for="(issue, i) in summary.open_issues" :key="'i' + i">{{ issue }}</li>
+				</ul>
+			</div>
+			<div v-if="summary.next_steps.length">
+				<strong>Что сделать дальше:</strong>
+				<ul class="ai-list">
+					<li v-for="(step, i) in summary.next_steps" :key="'s' + i">{{ step }}</li>
 				</ul>
 			</div>
 			<p class="ai-meta">
@@ -870,6 +904,11 @@ h2 {
 .ai-list {
 	margin: 0;
 	padding-left: 20px;
+}
+
+.ai-issues {
+	margin-top: 10px;
+	color: #8c4a00;
 }
 
 .ai-missing {

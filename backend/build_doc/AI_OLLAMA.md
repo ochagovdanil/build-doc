@@ -82,9 +82,9 @@ ollama serve            # слушает http://localhost:11434
 
 ## API
 
-- `POST /api/files/ai/analyze/<id>/` — анализ файла. Ответ: `summary`, `keywords`. Этап строительства не определяется: он выбирается при загрузке.
+- `POST /api/files/ai/analyze/<id>/` — анализ файла. Ответ: `summary`, `doc_type`, `key_facts` (показатель и значение), `participants`, `action_items`, `keywords`. Этап строительства не определяется: он выбирается при загрузке.
   Коды ошибок: `404` — файла нет, `422` — текст не извлечён, `503` — Ollama недоступна.
-- `POST /api/files/projects/<id>/ai_summary/` — саммари проекта: о чём объект, какие документы есть и для чего, покрытые этапы, чего может не хватать. Ответ: `overview`, `documents`, `stages_covered`, `missing_documents`, `notes`.
+- `POST /api/files/projects/<id>/ai_summary/` — саммари проекта. Ответ: `overview`, `current_status`, `key_facts` (с источником), `deadlines`, `participants`, `documents`, `stages_covered`, `missing_documents` (только конкретные документы), `open_issues`, `next_steps`.
   Коды ошибок: `404` — проекта нет или он чужой, `422` — в проекте нет документов, `503` — ИИ недоступен.
 - `POST /api/files/projects/<id>/ai_ask/` — вопрос по документам проекта. Тело: `{"question": "..."}`. Ответ: `answer` с номерами источников в квадратных скобках, список `sources` (документ и фрагмент), `files_without_text`.
   Если совпадений в документах нет, модель не вызывается и возвращается «не найдено». Коды ошибок: `400` — пустой вопрос, `404` — проекта нет, `422` — в проекте нет документов.

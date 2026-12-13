@@ -372,9 +372,15 @@ SYSTEM_PROMPT = (
     'строительства. Отвечай только на русском языке и только в формате JSON.'
 )
 
-ANALYSIS_PROMPT_TEMPLATE = """Проанализируй строительный документ и верни JSON со следующими полями:
-- "summary": краткое содержание документа в 3–5 предложениях;
+ANALYSIS_PROMPT_TEMPLATE = """Проанализируй строительный документ для сотрудников стройки (прораба, инженера ПТО, технадзора, сметчика). Верни JSON со следующими полями:
+- "summary": краткое содержание документа в 3–5 предложениях: что это за документ и о чём он;
+- "doc_type": тип документа одним-двумя словами (например: акт, смета, чертёж, заключение экспертизы, норматив, переписка, письмо, спецификация, модель IFC, другое);
+- "key_facts": список объектов {{"label": "что за показатель", "value": "значение"}} — ключевые цифры, даты, номера, суммы, марки, объёмы, сроки. Только то, что есть в тексте;
+- "participants": список участников и подписантов (организации, должности, ФИО), если указаны;
+- "action_items": список конкретных действий, которые нужно выполнить по документу (подписать, согласовать, устранить замечание, проверить срок), только если они прямо следуют из текста;
 - "keywords": список из 3–7 ключевых слов.
+
+Не выдумывай данных. Если какого-то раздела в документе нет, верни пустой список.
 
 Название файла: {title}
 
@@ -383,6 +389,54 @@ ANALYSIS_PROMPT_TEMPLATE = """Проанализируй строительны�
 {text}
 \"\"\"
 """
+
+
+def as_list_value(value):
+    if not value:
+        return []
+    return value if isinstance(value, list) else [value]
+
+
+def str_list(value):
+    """Список строк из ответа модели; пустые элементы отбрасываются."""
+    result = []
+    for item in as_list_value(value):
+        text = str(item).strip()
+        if text and text not in result:
+            result.append(text)
+    return result
+
+
+def fact_list(value, with_source=False):
+    """Список пар «показатель — значение» (с необязательным источником)."""
+    result = []
+    for item in as_list_value(value):
+        if isinstance(item, dict):
+            label = str(item.get('label', '')).strip()
+            val = str(item.get('value', '')).strip()
+            source = str(item.get('source', '')).strip()
+        else:
+            label, val, source = '', str(item).strip(), ''
+        if not val:
+            continue
+        fact = {'label': label, 'value': val}
+        if with_source:
+            fact['source'] = source
+        result.append(fact)
+    return result
+
+
+def deadline_list(value):
+    result = []
+    for item in as_list_value(value):
+        if isinstance(item, dict):
+            what = str(item.get('what', '')).strip()
+            when = str(item.get('when', '')).strip()
+        else:
+            what, when = str(item).strip(), ''
+        if what:
+            result.append({'what': what, 'when': when})
+    return result
 
 
 def _parse_json_object(raw_text):
@@ -412,13 +466,13 @@ def analyze_document(title, text, client=None):
     raw = client.generate(prompt, system=SYSTEM_PROMPT, json_mode=True)
     data = _parse_json_object(raw)
 
-    keywords = data.get('keywords') or []
-    if not isinstance(keywords, list):
-        keywords = [str(keywords)]
-
     return {
         'summary': str(data.get('summary', '')).strip(),
-        'keywords': [str(k) for k in keywords][:7],
+        'doc_type': str(data.get('doc_type', '')).strip(),
+        'key_facts': fact_list(data.get('key_facts'))[:12],
+        'participants': str_list(data.get('participants'))[:10],
+        'action_items': str_list(data.get('action_items'))[:8],
+        'keywords': str_list(data.get('keywords'))[:7],
     }
 
 
@@ -467,15 +521,20 @@ def build_project_context(project):
     }
 
 
-PROJECT_SUMMARY_PROMPT_TEMPLATE = """Ты помогаешь инженеру, который ведёт строительный объект в системе информационного сопровождения.
-По списку документов проекта и выдержкам из них составь саммари проекта.
-
-Верни JSON со следующими полями:
-- "overview": о чём проект (объект, назначение, что известно по документам), 4–6 предложений;
+PROJECT_SUMMARY_PROMPT_TEMPLATE = """Ты помогаешь команде строительного объекта (руководителю проекта, прорабу, инженеру ПТО, технадзору, заказчику) быстро понять состояние объекта по его документам.
+По списку документов проекта и выдержкам из них составь саммари. Верни JSON со следующими полями:
+- "overview": о чём объект (назначение, адрес, основные параметры), 3–5 предложений;
+- "current_status": где объект сейчас по последним документам и что уже подтверждено, 1–3 предложения;
+- "key_facts": список объектов {{"label": "показатель", "value": "значение", "source": "название документа"}} — адрес, этажность, площадь, сметная стоимость, сроки, номера разрешений и заключений. Только то, что есть в тексте;
+- "deadlines": список объектов {{"what": "что", "when": "срок или дата"}} — сроки, даты окончания и сроки действия документов, если указаны;
+- "participants": список участников проекта (заказчик, проектировщик, подрядчик, технадзор и т. п.), если указаны;
 - "documents": список объектов {{"title": "название документа", "purpose": "для чего нужен этот документ"}};
 - "stages_covered": список этапов строительства, которые покрыты документами (используй названия этапов из списка документов);
-- "missing_documents": конкретные названия документов, которых явно не хватает для данного проекта (например, «Акт освидетельствования скрытых работ», «Журнал бетонных работ», «Заключение экспертизы»). Пиши только конкретные названия типовых документов, которых нет в списке. Общие фразы вроде «не указаны документы» запрещены. Если пробелов не видно, верни пустой список;
-- "notes": краткие замечания (противоречия, неполные данные), можно пустой список.
+- "missing_documents": конкретные названия документов, которых явно не хватает для данного проекта (например, «Акт освидетельствования скрытых работ», «Журнал бетонных работ»). Общие фразы запрещены. Если пробелов не видно, верни пустой список;
+- "open_issues": замечания, противоречия между документами, незакрытые вопросы, неполные данные, на которые стоит обратить внимание;
+- "next_steps": конкретные ближайшие действия, которые следуют из документов (например, продлить срок действия, согласовать изменение, передать акт на подпись).
+
+Не выдумывай данных. Если раздела нет в документах, верни пустой список или пустую строку.
 
 Название проекта: {project_name}
 
@@ -510,12 +569,6 @@ def clean_missing_documents(value):
     return result[:10]
 
 
-def as_list_value(value):
-    if not value:
-        return []
-    return value if isinstance(value, list) else [value]
-
-
 def summarize_project(project, client=None):
     """Возвращает саммари проекта: о чём он, какие документы есть и для чего."""
     context = build_project_context(project)
@@ -527,13 +580,8 @@ def summarize_project(project, client=None):
     raw = client.generate(prompt, system=SYSTEM_PROMPT, json_mode=True)
     data = _parse_json_object(raw)
 
-    def as_list(value):
-        if not value:
-            return []
-        return value if isinstance(value, list) else [value]
-
     documents = []
-    for item in as_list(data.get('documents')):
+    for item in as_list_value(data.get('documents')):
         if isinstance(item, dict):
             documents.append({
                 'title': str(item.get('title', '')).strip(),
@@ -546,10 +594,15 @@ def summarize_project(project, client=None):
         'project_id': project.id,
         'project_name': project.name,
         'overview': str(data.get('overview', '')).strip(),
+        'current_status': str(data.get('current_status', '')).strip(),
+        'key_facts': fact_list(data.get('key_facts'), with_source=True)[:15],
+        'deadlines': deadline_list(data.get('deadlines'))[:10],
+        'participants': str_list(data.get('participants'))[:12],
         'documents': documents,
-        'stages_covered': [str(x) for x in as_list(data.get('stages_covered'))],
+        'stages_covered': str_list(data.get('stages_covered')),
         'missing_documents': clean_missing_documents(data.get('missing_documents')),
-        'notes': [str(x) for x in as_list(data.get('notes'))],
+        'open_issues': str_list(data.get('open_issues'))[:8],
+        'next_steps': str_list(data.get('next_steps'))[:8],
         'files_count': context['files_count'],
         'files_with_text': context['excerpted_count'],
         'model': client.model,

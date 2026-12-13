@@ -63,7 +63,28 @@
 			</button>
 			<div v-if="aiError" class="ai-error">{{ aiError }}</div>
 			<div v-if="aiResult" class="ai-result">
+				<p v-if="aiResult.doc_type"><strong>Тип документа:</strong> {{ aiResult.doc_type }}</p>
 				<p><strong>Краткое содержание:</strong> {{ aiResult.summary }}</p>
+				<div v-if="aiResult.key_facts?.length">
+					<strong>Ключевые данные:</strong>
+					<ul class="ai-list">
+						<li v-for="(fact, i) in aiResult.key_facts" :key="'f' + i">
+							<span v-if="fact.label"><strong>{{ fact.label }}:</strong> </span>{{ fact.value }}
+						</li>
+					</ul>
+				</div>
+				<div v-if="aiResult.participants?.length">
+					<strong>Участники и подписанты:</strong>
+					<ul class="ai-list">
+						<li v-for="(p, i) in aiResult.participants" :key="'p' + i">{{ p }}</li>
+					</ul>
+				</div>
+				<div v-if="aiResult.action_items?.length" class="ai-issues">
+					<strong>Что нужно сделать:</strong>
+					<ul class="ai-list">
+						<li v-for="(a, i) in aiResult.action_items" :key="'a' + i">{{ a }}</li>
+					</ul>
+				</div>
 				<p v-if="aiResult.keywords?.length">
 					<strong>Ключевые слова:</strong> {{ aiResult.keywords.join(', ') }}
 				</p>
@@ -514,6 +535,15 @@ h1 {
 .ai-btn:disabled {
 	opacity: 0.6;
 	cursor: wait;
+}
+
+.ai-list {
+	margin: 4px 0 10px;
+	padding-left: 20px;
+}
+
+.ai-issues {
+	color: #8c4a00;
 }
 
 .ai-error {
