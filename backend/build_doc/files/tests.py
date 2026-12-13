@@ -139,3 +139,44 @@ class AiStatusTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertFalse(response.data['available'])
         self.assertEqual(response.data['model'], 'qwen2.5:7b')
+
+
+class OllamaCloudTests(TestCase):
+    """Облачный режим: запрос уходит с ключом в заголовке Authorization."""
+
+    def _fake_response(self):
+        body = json.dumps({'response': '{"summary": "ok"}'}).encode('utf-8')
+        response = mock.MagicMock()
+        response.read.return_value = body
+        response.__enter__.return_value = response
+        return response
+
+    def test_api_key_is_sent_as_bearer_header(self):
+        client = OllamaClient(base_url='https://ollama.com', model='m', api_key='secret-key')
+        with mock.patch('urllib.request.urlopen', return_value=self._fake_response()) as urlopen:
+            client.generate('привет')
+        request = urlopen.call_args[0][0]
+        self.assertEqual(request.full_url, 'https://ollama.com/api/generate')
+        self.assertEqual(request.get_header('Authorization'), 'Bearer secret-key')
+
+    def test_no_auth_header_without_key(self):
+        client = OllamaClient(base_url='http://localhost:11434', model='m', api_key='')
+        with mock.patch('urllib.request.urlopen', return_value=self._fake_response()) as urlopen:
+            client.generate('привет')
+        request = urlopen.call_args[0][0]
+        self.assertFalse(request.has_header('Authorization'))
+
+    def test_bad_key_gives_clear_error(self):
+        import urllib.error
+        err = urllib.error.HTTPError('https://ollama.com/api/generate', 401, 'Unauthorized', {}, None)
+        client = OllamaClient(base_url='https://ollama.com', model='m', api_key='bad')
+        with mock.patch('urllib.request.urlopen', side_effect=err):
+            with self.assertRaises(AIServiceError) as ctx:
+                client.generate('привет')
+        self.assertIn('ключ', str(ctx.exception))
+
+    def test_status_with_key_does_not_probe_network(self):
+        client = OllamaClient(base_url='https://ollama.com', model='m', api_key='k')
+        with mock.patch('urllib.request.urlopen') as urlopen:
+            self.assertTrue(client.is_available())
+        urlopen.assert_not_called()

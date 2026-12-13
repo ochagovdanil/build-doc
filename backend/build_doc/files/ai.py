@@ -8,6 +8,11 @@ Ollama запускается отдельно (https://ollama.com), напри�
     OLLAMA_BASE_URL  — адрес сервера Ollama (по умолчанию http://localhost:11434)
     OLLAMA_MODEL     — имя модели (по умолчанию qwen2.5:7b)
     OLLAMA_TIMEOUT   — таймаут запроса в секундах (по умолчанию 120)
+    OLLAMA_API_KEY   — ключ для облачного API Ollama (https://ollama.com).
+                       Если задан, запросы идут с заголовком Authorization: Bearer,
+                       локальная установка Ollama не нужна.
+
+Облачный режим: OLLAMA_BASE_URL=https://ollama.com и OLLAMA_API_KEY=<ключ>.
 """
 import io
 import json
@@ -22,6 +27,7 @@ from .models import UserFile
 OLLAMA_BASE_URL = os.environ.get('OLLAMA_BASE_URL', 'http://localhost:11434').rstrip('/')
 OLLAMA_MODEL = os.environ.get('OLLAMA_MODEL', 'qwen2.5:7b')
 OLLAMA_TIMEOUT = float(os.environ.get('OLLAMA_TIMEOUT', '120'))
+OLLAMA_API_KEY = os.environ.get('OLLAMA_API_KEY', '').strip()
 
 # Максимум символов текста документа, который передаём модели.
 MAX_TEXT_CHARS = 12000
@@ -37,13 +43,28 @@ class AIServiceError(Exception):
 
 
 class OllamaClient:
-    def __init__(self, base_url=None, model=None, timeout=None):
+    def __init__(self, base_url=None, model=None, timeout=None, api_key=None):
         self.base_url = (base_url or OLLAMA_BASE_URL).rstrip('/')
         self.model = model or OLLAMA_MODEL
         self.timeout = timeout or OLLAMA_TIMEOUT
+        self.api_key = OLLAMA_API_KEY if api_key is None else api_key
+
+    def _headers(self, with_json=False):
+        headers = {}
+        if with_json:
+            headers['Content-Type'] = 'application/json'
+        if self.api_key:
+            headers['Authorization'] = f'Bearer {self.api_key}'
+        return headers
 
     def is_available(self):
-        """Проверяет, отвечает ли сервер Ollama (запрос списка моделей, без генерации)."""
+        """Проверяет, отвечает ли сервер Ollama (запрос списка моделей, без генерации).
+
+        В облачном режиме (задан API-ключ) проверку сети не делаем: ошибки
+        ключа или сети всё равно будут видны при анализе файла.
+        """
+        if self.api_key:
+            return True
         try:
             with urllib.request.urlopen(f'{self.base_url}/api/tags', timeout=5):
                 return True
@@ -66,12 +87,18 @@ class OllamaClient:
         request = urllib.request.Request(
             f'{self.base_url}/api/generate',
             data=json.dumps(payload).encode('utf-8'),
-            headers={'Content-Type': 'application/json'},
+            headers=self._headers(with_json=True),
             method='POST',
         )
         try:
             with urllib.request.urlopen(request, timeout=self.timeout) as response:
                 body = json.loads(response.read().decode('utf-8'))
+        except urllib.error.HTTPError as exc:
+            if exc.code in (401, 403):
+                raise AIServiceError('Ollama отклонила ключ доступа (OLLAMA_API_KEY). Проверьте ключ.')
+            if exc.code == 429:
+                raise AIServiceError('Превышен лимит запросов к Ollama. Попробуйте позже.')
+            raise AIServiceError(f'Ollama вернула ошибку HTTP {exc.code}.')
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
             raise AIServiceError(f'Не удалось подключиться к Ollama ({self.base_url}): {exc}')
         except json.JSONDecodeError:
