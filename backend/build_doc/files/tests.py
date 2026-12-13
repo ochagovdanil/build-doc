@@ -417,3 +417,24 @@ class QaEndpointTests(TestCase):
         foreign = Project.objects.create(owner=other, name='Чужой')
         response = self.api.post(f'/api/files/projects/{foreign.id}/ai_ask/', {'question': 'вопрос'}, format='json')
         self.assertEqual(response.status_code, 404)
+
+
+class MissingDocumentsFilterTests(TestCase):
+    def test_generic_phrases_are_dropped(self):
+        from .ai import clean_missing_documents
+        raw = [
+            'Не указаны конкретные документы, необходимые для полноты проекта',
+            'Документация не полная',
+            'Акт освидетельствования скрытых работ',
+            'Журнал бетонных работ',
+            'ок',
+        ]
+        self.assertEqual(
+            clean_missing_documents(raw),
+            ['Акт освидетельствования скрытых работ', 'Журнал бетонных работ'],
+        )
+
+    def test_empty_value(self):
+        from .ai import clean_missing_documents
+        self.assertEqual(clean_missing_documents(None), [])
+        self.assertEqual(clean_missing_documents([]), [])

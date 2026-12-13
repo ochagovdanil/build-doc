@@ -474,7 +474,7 @@ PROJECT_SUMMARY_PROMPT_TEMPLATE = """Ты помогаешь инженеру, �
 - "overview": о чём проект (объект, назначение, что известно по документам), 4–6 предложений;
 - "documents": список объектов {{"title": "название документа", "purpose": "для чего нужен этот документ"}};
 - "stages_covered": список этапов строительства, которые покрыты документами (используй названия этапов из списка документов);
-- "missing_documents": список типов документов, которых не хватает для полноты проекта (только если это очевидно);
+- "missing_documents": конкретные названия документов, которых явно не хватает для данного проекта (например, «Акт освидетельствования скрытых работ», «Журнал бетонных работ», «Заключение экспертизы»). Пиши только конкретные названия типовых документов, которых нет в списке. Общие фразы вроде «не указаны документы» запрещены. Если пробелов не видно, верни пустой список;
 - "notes": краткие замечания (противоречия, неполные данные), можно пустой список.
 
 Название проекта: {project_name}
@@ -487,6 +487,33 @@ PROJECT_SUMMARY_PROMPT_TEMPLATE = """Ты помогаешь инженеру, �
 {excerpts}
 \"\"\"
 """
+
+
+GENERIC_MISSING_MARKERS = (
+    'не указан', 'не хватает', 'недостаточно', 'отсутствует информация', 'документы',
+    'документация', 'полноты', 'не определ', 'требуется уточн', 'неизвестн',
+)
+
+
+def clean_missing_documents(value):
+    """Оставляет только конкретные названия документов, отбрасывая общие фразы."""
+    result = []
+    for item in as_list_value(value):
+        name = str(item).strip().strip('«»"').strip()
+        if len(name) < 8:
+            continue
+        lowered = name.lower()
+        if any(marker in lowered for marker in GENERIC_MISSING_MARKERS):
+            continue
+        if name not in result:
+            result.append(name)
+    return result[:10]
+
+
+def as_list_value(value):
+    if not value:
+        return []
+    return value if isinstance(value, list) else [value]
 
 
 def summarize_project(project, client=None):
@@ -521,7 +548,7 @@ def summarize_project(project, client=None):
         'overview': str(data.get('overview', '')).strip(),
         'documents': documents,
         'stages_covered': [str(x) for x in as_list(data.get('stages_covered'))],
-        'missing_documents': [str(x) for x in as_list(data.get('missing_documents'))],
+        'missing_documents': clean_missing_documents(data.get('missing_documents')),
         'notes': [str(x) for x in as_list(data.get('notes'))],
         'files_count': context['files_count'],
         'files_with_text': context['excerpted_count'],
