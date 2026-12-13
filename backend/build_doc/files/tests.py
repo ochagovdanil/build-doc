@@ -349,3 +349,77 @@ class ProjectSummaryTests(TestCase):
         foreign = Project.objects.create(owner=other, name='Чужой')
         response = self.api.post(f'/api/files/projects/{foreign.id}/ai_summary/')
         self.assertEqual(response.status_code, 404)
+
+
+class QaChunkingTests(TestCase):
+    def test_long_text_is_split_with_overlap(self):
+        from .ai_qa import split_into_chunks
+        text = ' '.join(f'слово{i}' for i in range(1000))
+        chunks = split_into_chunks(text, size=300, overlap=50)
+        self.assertGreater(len(chunks), 3)
+        self.assertTrue(all(len(c) <= 300 for c in chunks))
+
+    def test_short_text_is_one_chunk(self):
+        from .ai_qa import split_into_chunks
+        self.assertEqual(split_into_chunks('коротко'), ['коротко'])
+        self.assertEqual(split_into_chunks('   '), [])
+
+    def test_retrieval_prefers_relevant_chunk(self):
+        from .ai_qa import Chunk, retrieve
+        chunks = [
+            Chunk(1, 'Смета', 0, 'Стоимость работ по гидроизоляции фундамента составляет 1200000 рублей.'),
+            Chunk(2, 'Записка', 0, 'Здание имеет пять этажей и плоскую кровлю.'),
+        ]
+        found = retrieve(chunks, 'Какая стоимость гидроизоляции?')
+        self.assertEqual(found[0].file_id, 1)
+        self.assertEqual(retrieve(chunks, 'про космодром'), [])
+
+
+@override_settings(MEDIA_ROOT='/tmp/build_doc_test_media')
+class QaEndpointTests(TestCase):
+    def setUp(self):
+        self.user = User.objects.create_user(username='qa', email='qa@example.com', password='pass-12345')
+        self.project = Project.objects.create(owner=self.user, name='Объект Б')
+        self.doc = UserFile.objects.create(
+            owner=self.user, title='Смета на фундамент', stage='design',
+            file=SimpleUploadedFile('smeta.txt', 'Гидроизоляция фундамента: 1200000 рублей.'.encode('utf-8')))
+        ProjectFile.objects.create(project=self.project, file=self.doc)
+        self.api = APIClient()
+        self.api.force_authenticate(self.user)
+
+    def test_answer_with_sources(self):
+        client = FakeClient('Гидроизоляция стоит 1 200 000 рублей [1].')
+        with mock.patch('files.ai_views.get_ai_client', return_value=client):
+            response = self.api.post(f'/api/files/projects/{self.project.id}/ai_ask/',
+                                     {'question': 'Сколько стоит гидроизоляция фундамента?'}, format='json')
+        self.assertEqual(response.status_code, 200)
+        self.assertIn('1 200 000', response.data['answer'])
+        self.assertEqual(response.data['sources'][0]['title'], 'Смета на фундамент')
+        self.assertIn('Гидроизоляция фундамента', client.prompts[0])
+
+    def test_no_match_skips_model(self):
+        client = FakeClient('не должно вызываться')
+        with mock.patch('files.ai_views.get_ai_client', return_value=client):
+            response = self.api.post(f'/api/files/projects/{self.project.id}/ai_ask/',
+                                     {'question': 'Где находится космодром?'}, format='json')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(client.prompts, [])
+        self.assertEqual(response.data['sources'], [])
+
+    def test_empty_question_is_400(self):
+        response = self.api.post(f'/api/files/projects/{self.project.id}/ai_ask/', {'question': '  '}, format='json')
+        self.assertEqual(response.status_code, 400)
+
+    def test_file_level_question(self):
+        client = FakeClient('Смета на 1200000 рублей [1].')
+        with mock.patch('files.ai_views.get_ai_client', return_value=client):
+            response = self.api.post(f'/api/files/ai/ask/{self.doc.id}/',
+                                     {'question': 'Сколько стоит фундамент?'}, format='json')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data['file_id'], self.doc.id)
+
+    def test_foreign_project_is_404(self):
+        other = User.objects.create_user(username='oth', email='oth@example.com', password='pass-12345')
+        foreign = Project.objects.create(owner=other, name='Чужой')
+        response = self.api.post(f'/api/files/projects/{foreign.id}/ai_ask/', {'question': 'вопрос'}, format='json')
+        self.assertEqual(response.status_code, 404)

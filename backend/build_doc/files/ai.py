@@ -325,8 +325,12 @@ def _extract_ifc(raw):
     return '\n'.join(lines)
 
 
-def extract_text(user_file: UserFile):
-    """Возвращает текст файла или None, если формат не поддерживается."""
+# Верхняя граница полного текста, чтобы не читать гигантские файлы целиком.
+MAX_FULL_TEXT_CHARS = 300000
+
+
+def extract_full_text(user_file: UserFile):
+    """Полный текст файла (до MAX_FULL_TEXT_CHARS) или None, если текста нет."""
     name = user_file.file.name.lower()
     user_file.file.open('rb')
     try:
@@ -350,6 +354,12 @@ def extract_text(user_file: UserFile):
         return None
 
     text = text.strip()
+    return text[:MAX_FULL_TEXT_CHARS] if text else None
+
+
+def extract_text(user_file: UserFile):
+    """Текст файла, обрезанный под один запрос к модели (MAX_TEXT_CHARS)."""
+    text = extract_full_text(user_file)
     return text[:MAX_TEXT_CHARS] if text else None
 
 

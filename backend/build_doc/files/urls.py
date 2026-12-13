@@ -9,7 +9,9 @@ from .views import (
   AddFileToProjectView, RemoveFileFromProjectView, DownloadProjectFilesView,
 	ExportProjectFilesExcelView,
 )
-from .ai_views import FileAiAnalysisView, AiStatusView, ProjectAiSummaryView
+from .ai_views import (
+	FileAiAnalysisView, AiStatusView, ProjectAiSummaryView, ProjectAiAskView, FileAiAskView,
+)
 
 
 urlpatterns = [
@@ -38,4 +40,6 @@ urlpatterns = [
 	path('ai/analyze/<int:pk>/', FileAiAnalysisView.as_view(), name='file_ai_analyze'),
 	path('ai/status/', AiStatusView.as_view(), name='ai_status'),
 	path('projects/<int:project_id>/ai_summary/', ProjectAiSummaryView.as_view(), name='project_ai_summary'),
+	path('projects/<int:project_id>/ai_ask/', ProjectAiAskView.as_view(), name='project_ai_ask'),
+	path('ai/ask/<int:pk>/', FileAiAskView.as_view(), name='file_ai_ask'),
 ]

@@ -38,6 +38,39 @@
 			</button>
 		</div>
 
+		<!-- Вопрос-ответ по документам проекта (ИИ) -->
+		<div class="ai-qa">
+			<h2>Вопрос по документам проекта</h2>
+			<form @submit.prevent="askQuestion" class="ai-qa-form">
+				<input
+					v-model="question"
+					placeholder="Например: какая стоимость гидроизоляции?"
+					maxlength="500"
+					class="ai-qa-input"
+				/>
+				<button type="submit" class="ai-qa-btn" :disabled="qaLoading || !question.trim()">
+					{{ qaLoading ? 'Поиск ответа...' : 'Спросить' }}
+				</button>
+			</form>
+			<div v-if="qaError" class="ai-error">{{ qaError }}</div>
+			<div v-if="qaResult" class="ai-qa-result">
+				<p class="ai-qa-answer">{{ qaResult.answer }}</p>
+				<div v-if="qaResult.sources.length" class="ai-qa-sources">
+					<strong>Источники:</strong>
+					<ul class="ai-list">
+						<li v-for="src in qaResult.sources" :key="src.number">
+							[{{ src.number }}]
+							<router-link :to="`/file/${src.file_id}`" class="ai-source-link">{{ src.title }}</router-link>
+							<span class="ai-excerpt">: «{{ src.excerpt }}…»</span>
+						</li>
+					</ul>
+				</div>
+				<p v-if="qaResult.files_without_text.length" class="ai-meta">
+					Без текста (не просмотрены): {{ qaResult.files_without_text.join(', ') }}
+				</p>
+			</div>
+		</div>
+
 		<!-- Саммари проекта (ИИ) -->
 		<div v-if="aiError" class="ai-error">{{ aiError }}</div>
 		<div v-if="summary" class="ai-summary">
@@ -151,6 +184,10 @@ const fileSearch = ref('');
 const selectedStage = ref('');
 const summary = ref(null);
 const aiLoading = ref(false);
+const question = ref('');
+const qaLoading = ref(false);
+const qaResult = ref(null);
+const qaError = ref('');
 const aiError = ref('');
 
 const stageOptions = [
@@ -245,6 +282,27 @@ const removeFile = async fileId => {
 		await loadProject();
 	} catch (e) {
 		alert('Ошибка при удалении файла из проекта');
+	}
+};
+
+const askQuestion = async () => {
+	if (!question.value.trim()) return;
+	qaLoading.value = true;
+	qaError.value = '';
+	qaResult.value = null;
+	try {
+		const token = localStorage.getItem('access');
+		const response = await axios.post(
+			`http://localhost:8000/api/files/projects/${route.params.id}/ai_ask/`,
+			{ question: question.value },
+			{ headers: { Authorization: `Bearer ${token}` } },
+		);
+		qaResult.value = response.data;
+	} catch (e) {
+		qaError.value =
+			e.response?.data?.error || 'Не удалось получить ответ. Проверьте настройки ИИ и запуск сервера.';
+	} finally {
+		qaLoading.value = false;
 	}
 };
 
@@ -690,6 +748,75 @@ h2 {
 		align-items: flex-start;
 	}
 }
+/* AI Q&A */
+
+.ai-qa {
+	margin: 16px 0 8px;
+}
+
+.ai-qa h2 {
+	font-size: 22px;
+	margin: 0 0 12px;
+}
+
+.ai-qa-form {
+	display: flex;
+	gap: 12px;
+}
+
+.ai-qa-input {
+	flex: 1;
+	height: 44px;
+	padding: 0 16px;
+	border: 1px solid #c4c7c5;
+	border-radius: 999px;
+	font-size: 15px;
+	outline: none;
+}
+
+.ai-qa-input:focus {
+	border-color: #6750a4;
+	box-shadow: 0 0 0 4px rgba(103, 80, 164, 0.14);
+}
+
+.ai-qa-btn {
+	height: 44px;
+	padding: 0 20px;
+	border: none;
+	border-radius: 999px;
+	background: #ea580c;
+	color: #fff;
+	font-weight: 600;
+	cursor: pointer;
+}
+
+.ai-qa-btn:disabled {
+	opacity: 0.6;
+	cursor: not-allowed;
+}
+
+.ai-qa-result {
+	margin-top: 16px;
+	padding: 18px 22px;
+	background: #f7f2fa;
+	border-radius: 12px;
+	font-size: 14px;
+	line-height: 1.5;
+}
+
+.ai-qa-answer {
+	margin: 0 0 10px;
+	white-space: pre-wrap;
+}
+
+.ai-source-link {
+	color: #4f378b;
+}
+
+.ai-excerpt {
+	color: #5f6368;
+}
+
 /* AI SUMMARY */
 
 /* Кнопка саммари: та же форма, что у Excel и ZIP, но оранжевая */
