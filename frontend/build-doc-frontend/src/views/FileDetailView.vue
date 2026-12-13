@@ -57,21 +57,16 @@
 		</div>
 		<div class="ai-section">
 			<h2>Анализ ИИ</h2>
-			<p class="ai-hint">Модель Qwen через Ollama составит краткое содержание и предложит этап строительства.</p>
+			<p class="ai-hint">ИИ составит краткое содержание документа и выделит ключевые слова.</p>
 			<button @click="runAiAnalysis" class="ai-btn" :disabled="aiLoading">
 				{{ aiLoading ? 'Анализ...' : 'Проанализировать' }}
 			</button>
 			<div v-if="aiError" class="ai-error">{{ aiError }}</div>
 			<div v-if="aiResult" class="ai-result">
 				<p><strong>Краткое содержание:</strong> {{ aiResult.summary }}</p>
-				<p v-if="aiResult.suggested_stage">
-					<strong>Предлагаемый этап:</strong> {{ stageLabel(aiResult.suggested_stage) }}
-				</p>
-				<p v-if="aiResult.stage_reason"><strong>Обоснование:</strong> {{ aiResult.stage_reason }}</p>
 				<p v-if="aiResult.keywords?.length">
 					<strong>Ключевые слова:</strong> {{ aiResult.keywords.join(', ') }}
 				</p>
-				<p class="ai-model">Модель: {{ aiResult.model }}</p>
 			</div>
 		</div>
 		<div class="comments-section">
@@ -206,7 +201,7 @@ const runAiAnalysis = async () => {
 		aiResult.value = response.data;
 	} catch (e) {
 		aiError.value =
-			e.response?.data?.error || 'Не удалось выполнить анализ. Проверьте, запущена ли Ollama.';
+			e.response?.data?.error || 'Не удалось выполнить анализ. Проверьте настройки ИИ и запуск сервера.';
 	} finally {
 		aiLoading.value = false;
 	}

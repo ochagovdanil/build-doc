@@ -14,8 +14,6 @@ from .models import UserFile, Project, ProjectFile
 
 FAKE_MODEL_ANSWER = json.dumps({
     'summary': 'Пояснительная записка к проекту жилого дома.',
-    'suggested_stage': 'design',
-    'stage_reason': 'Документ описывает проектные решения.',
     'keywords': ['проект', 'дом', 'записка'],
 })
 
@@ -35,19 +33,14 @@ class FakeClient:
 class AnalyzeDocumentTests(TestCase):
     def test_parses_valid_json(self):
         result = analyze_document('Записка', 'текст', client=FakeClient())
-        self.assertEqual(result['suggested_stage'], 'design')
         self.assertEqual(result['keywords'], ['проект', 'дом', 'записка'])
-        self.assertEqual(result['model'], 'qwen-test')
-
-    def test_unknown_stage_becomes_none(self):
-        answer = json.dumps({'summary': 'x', 'suggested_stage': 'bogus'})
-        result = analyze_document('Записка', 'текст', client=FakeClient(answer))
-        self.assertIsNone(result['suggested_stage'])
+        self.assertNotIn('suggested_stage', result)
+        self.assertNotIn('model', result)
 
     def test_json_surrounded_by_text_is_extracted(self):
         answer = 'Вот ответ: ' + FAKE_MODEL_ANSWER + ' Спасибо!'
         result = analyze_document('Записка', 'текст', client=FakeClient(answer))
-        self.assertEqual(result['suggested_stage'], 'design')
+        self.assertEqual(result['keywords'], ['проект', 'дом', 'записка'])
 
     def test_garbage_answer_raises(self):
         with self.assertRaises(AIServiceError):
@@ -97,7 +90,8 @@ class AnalyzeEndpointTests(TestCase):
         with mock.patch('files.ai_views.get_ai_client', return_value=FakeClient()):
             response = self.client_api.post(f'/api/files/ai/analyze/{f.id}/')
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.data['suggested_stage'], 'design')
+        self.assertEqual(response.data['summary'], 'Пояснительная записка к проекту жилого дома.')
+        self.assertNotIn('suggested_stage', response.data)
         self.assertEqual(response.data['file_id'], f.id)
 
     def test_unsupported_file_returns_422(self):

@@ -374,8 +374,6 @@ SYSTEM_PROMPT = (
 
 ANALYSIS_PROMPT_TEMPLATE = """Проанализируй строительный документ и верни JSON со следующими полями:
 - "summary": краткое содержание документа в 3–5 предложениях;
-- "suggested_stage": один из кодов этапов: {stage_codes};
-- "stage_reason": короткое обоснование выбора этапа;
 - "keywords": список из 3–7 ключевых слов.
 
 Название файла: {title}
@@ -405,17 +403,14 @@ def _parse_json_object(raw_text):
 
 
 def analyze_document(title, text, client=None):
-    """Возвращает словарь с кратким содержанием, этапом и ключевыми словами."""
+    """Возвращает краткое содержание и ключевые слова документа.
+
+    Этап строительства не определяется: он выбирается пользователем при загрузке.
+    """
     client = client or get_ai_client()
-    prompt = ANALYSIS_PROMPT_TEMPLATE.format(
-        stage_codes=', '.join(STAGE_CODES), title=title, text=text
-    )
+    prompt = ANALYSIS_PROMPT_TEMPLATE.format(title=title, text=text)
     raw = client.generate(prompt, system=SYSTEM_PROMPT, json_mode=True)
     data = _parse_json_object(raw)
-
-    suggested_stage = data.get('suggested_stage')
-    if suggested_stage not in STAGE_CODES:
-        suggested_stage = None
 
     keywords = data.get('keywords') or []
     if not isinstance(keywords, list):
@@ -423,10 +418,7 @@ def analyze_document(title, text, client=None):
 
     return {
         'summary': str(data.get('summary', '')).strip(),
-        'suggested_stage': suggested_stage,
-        'stage_reason': str(data.get('stage_reason', '')).strip(),
         'keywords': [str(k) for k in keywords][:7],
-        'model': client.model,
     }
 
 
