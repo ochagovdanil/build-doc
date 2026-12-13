@@ -1,3 +1,141 @@
-from django.test import TestCase
+import json
+from unittest import mock
 
-# Create your tests here.
+from django.contrib.auth.models import User
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.test import TestCase, override_settings
+from rest_framework.test import APIClient
+
+from .ai import (
+    AIServiceError, OllamaClient, _extract_ifc, analyze_document, extract_text,
+)
+from .models import UserFile
+
+FAKE_MODEL_ANSWER = json.dumps({
+    'summary': 'Пояснительная записка к проекту жилого дома.',
+    'suggested_stage': 'design',
+    'stage_reason': 'Документ описывает проектные решения.',
+    'keywords': ['проект', 'дом', 'записка'],
+})
+
+
+class FakeClient:
+    model = 'qwen-test'
+
+    def __init__(self, answer=FAKE_MODEL_ANSWER):
+        self.answer = answer
+        self.prompts = []
+
+    def generate(self, prompt, system=None, json_mode=False):
+        self.prompts.append(prompt)
+        return self.answer
+
+
+class AnalyzeDocumentTests(TestCase):
+    def test_parses_valid_json(self):
+        result = analyze_document('Записка', 'текст', client=FakeClient())
+        self.assertEqual(result['suggested_stage'], 'design')
+        self.assertEqual(result['keywords'], ['проект', 'дом', 'записка'])
+        self.assertEqual(result['model'], 'qwen-test')
+
+    def test_unknown_stage_becomes_none(self):
+        answer = json.dumps({'summary': 'x', 'suggested_stage': 'bogus'})
+        result = analyze_document('Записка', 'текст', client=FakeClient(answer))
+        self.assertIsNone(result['suggested_stage'])
+
+    def test_json_surrounded_by_text_is_extracted(self):
+        answer = 'Вот ответ: ' + FAKE_MODEL_ANSWER + ' Спасибо!'
+        result = analyze_document('Записка', 'текст', client=FakeClient(answer))
+        self.assertEqual(result['suggested_stage'], 'design')
+
+    def test_garbage_answer_raises(self):
+        with self.assertRaises(AIServiceError):
+            analyze_document('Записка', 'текст', client=FakeClient('не JSON вообще'))
+
+    def test_prompt_contains_document_text(self):
+        client = FakeClient()
+        analyze_document('Записка', 'УНИКАЛЬНЫЙ_ТЕКСТ', client=client)
+        self.assertIn('УНИКАЛЬНЫЙ_ТЕКСТ', client.prompts[0])
+
+
+class OllamaClientTests(TestCase):
+    def test_unreachable_server_raises_service_error(self):
+        client = OllamaClient(base_url='http://127.0.0.1:1', timeout=1)
+        with self.assertRaises(AIServiceError):
+            client.generate('привет')
+
+
+class IfcExtractionTests(TestCase):
+    def test_ifc_summary_counts_entities(self):
+        ifc = (
+            b"ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('ViewDefinition'),'2;1');\nENDSEC;\n"
+            b"DATA;\n#1=IFCWALL('a',$,$);\n#2=IFCWALL('b',$,$);\n#3=IFCDOOR('c',$,$);\n"
+            b"ENDSEC;\nEND-ISO-10303-21;\n"
+        )
+        text = _extract_ifc(ifc)
+        self.assertIn('IFCWALL: 2', text)
+        self.assertIn('IFCDOOR: 1', text)
+        self.assertIn('ViewDefinition', text)
+
+
+@override_settings(MEDIA_ROOT='/tmp/build_doc_test_media')
+class AnalyzeEndpointTests(TestCase):
+    def setUp(self):
+        self.user = User.objects.create_user(username='ivan', email='ivan@example.com', password='pass-12345')
+        self.client_api = APIClient()
+        self.client_api.force_authenticate(self.user)
+
+    def _make_file(self, name, content):
+        return UserFile.objects.create(
+            owner=self.user, title=name,
+            file=SimpleUploadedFile(name, content),
+        )
+
+    def test_txt_file_is_analyzed(self):
+        f = self._make_file('zapiska.txt', 'Пояснительная записка'.encode('utf-8'))
+        with mock.patch('files.ai_views.OllamaClient', return_value=FakeClient()):
+            response = self.client_api.post(f'/api/files/ai/analyze/{f.id}/')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data['suggested_stage'], 'design')
+        self.assertEqual(response.data['file_id'], f.id)
+
+    def test_unsupported_file_returns_422(self):
+        f = self._make_file('plan.dwg', b'\x00\x01binary')
+        response = self.client_api.post(f'/api/files/ai/analyze/{f.id}/')
+        self.assertEqual(response.status_code, 422)
+
+    def test_ollama_down_returns_503(self):
+        f = self._make_file('zapiska2.txt', 'текст'.encode('utf-8'))
+
+        class Broken(FakeClient):
+            def generate(self, *a, **kw):
+                raise AIServiceError('нет связи')
+
+        with mock.patch('files.ai_views.OllamaClient', return_value=Broken()):
+            response = self.client_api.post(f'/api/files/ai/analyze/{f.id}/')
+        self.assertEqual(response.status_code, 503)
+
+    def test_missing_file_returns_404(self):
+        response = self.client_api.post('/api/files/ai/analyze/999999/')
+        self.assertEqual(response.status_code, 404)
+
+    def test_requires_authentication(self):
+        response = APIClient().post('/api/files/ai/analyze/1/')
+        self.assertIn(response.status_code, (401, 403))
+
+
+class AiStatusTests(TestCase):
+    def setUp(self):
+        self.user = User.objects.create_user(username='st', email='st@example.com', password='pass-12345')
+        self.api = APIClient()
+        self.api.force_authenticate(self.user)
+
+    def test_status_reports_unavailable_when_ollama_is_down(self):
+        with mock.patch('files.ai_views.OllamaClient') as cls:
+            cls.return_value.is_available.return_value = False
+            cls.return_value.model = 'qwen2.5:7b'
+            cls.return_value.base_url = 'http://localhost:11434'
+            response = self.api.get('/api/files/ai/status/')
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(response.data['available'])
+        self.assertEqual(response.data['model'], 'qwen2.5:7b')

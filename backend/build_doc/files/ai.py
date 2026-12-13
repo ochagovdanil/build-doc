@@ -1,0 +1,237 @@
+"""Интеграция с локальной LLM через Ollama (модели семейства Qwen).
+
+Ollama запускается отдельно (https://ollama.com), например:
+    ollama pull qwen2.5:7b
+    ollama serve
+
+Настройки читаются из переменных окружения:
+    OLLAMA_BASE_URL  — адрес сервера Ollama (по умолчанию http://localhost:11434)
+    OLLAMA_MODEL     — имя модели (по умолчанию qwen2.5:7b)
+    OLLAMA_TIMEOUT   — таймаут запроса в секундах (по умолчанию 120)
+"""
+import io
+import json
+import os
+import re
+import urllib.error
+import urllib.request
+from collections import Counter
+
+from .models import UserFile
+
+OLLAMA_BASE_URL = os.environ.get('OLLAMA_BASE_URL', 'http://localhost:11434').rstrip('/')
+OLLAMA_MODEL = os.environ.get('OLLAMA_MODEL', 'qwen2.5:7b')
+OLLAMA_TIMEOUT = float(os.environ.get('OLLAMA_TIMEOUT', '120'))
+
+# Максимум символов текста документа, который передаём модели.
+MAX_TEXT_CHARS = 12000
+
+STAGE_CODES = [
+    'preproject', 'design', 'expertise', 'preconstruction',
+    'construction', 'commissioning', 'handover', 'operation',
+]
+
+
+class AIServiceError(Exception):
+    """Ollama недоступна или вернула ошибку."""
+
+
+class OllamaClient:
+    def __init__(self, base_url=None, model=None, timeout=None):
+        self.base_url = (base_url or OLLAMA_BASE_URL).rstrip('/')
+        self.model = model or OLLAMA_MODEL
+        self.timeout = timeout or OLLAMA_TIMEOUT
+
+    def is_available(self):
+        """Проверяет, отвечает ли сервер Ollama (запрос списка моделей, без генерации)."""
+        try:
+            with urllib.request.urlopen(f'{self.base_url}/api/tags', timeout=5):
+                return True
+        except (urllib.error.URLError, TimeoutError, OSError):
+            return False
+
+    def generate(self, prompt, system=None, json_mode=False):
+        """Отправляет запрос в /api/generate и возвращает текст ответа."""
+        payload = {
+            'model': self.model,
+            'prompt': prompt,
+            'stream': False,
+            'options': {'temperature': 0.2},
+        }
+        if system:
+            payload['system'] = system
+        if json_mode:
+            payload['format'] = 'json'
+
+        request = urllib.request.Request(
+            f'{self.base_url}/api/generate',
+            data=json.dumps(payload).encode('utf-8'),
+            headers={'Content-Type': 'application/json'},
+            method='POST',
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=self.timeout) as response:
+                body = json.loads(response.read().decode('utf-8'))
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            raise AIServiceError(f'Не удалось подключиться к Ollama ({self.base_url}): {exc}')
+        except json.JSONDecodeError:
+            raise AIServiceError('Ollama вернула некорректный ответ.')
+
+        return body.get('response', '')
+
+
+# ---------------------------------------------------------------------------
+# Извлечение текста из файлов
+# ---------------------------------------------------------------------------
+
+def _decode_text(raw):
+    for encoding in ('utf-8', 'cp1251'):
+        try:
+            return raw.decode(encoding)
+        except UnicodeDecodeError:
+            continue
+    return raw.decode('utf-8', errors='ignore')
+
+
+def _extract_pdf(raw):
+    from pypdf import PdfReader
+
+    reader = PdfReader(io.BytesIO(raw))
+    return '\n'.join((page.extract_text() or '') for page in reader.pages)
+
+
+def _extract_docx(raw):
+    from docx import Document
+
+    document = Document(io.BytesIO(raw))
+    return '\n'.join(p.text for p in document.paragraphs)
+
+
+# Строительные классы IFC, которые интересны для сводки (без геометрии и свойств).
+IFC_BUILDING_CLASSES = {
+    'IFCPROJECT', 'IFCSITE', 'IFCBUILDING', 'IFCBUILDINGSTOREY', 'IFCSPACE',
+    'IFCWALL', 'IFCWALLSTANDARDCASE', 'IFCSLAB', 'IFCCOLUMN', 'IFCBEAM',
+    'IFCDOOR', 'IFCWINDOW', 'IFCSTAIR', 'IFCSTAIRFLIGHT', 'IFCRAILING',
+    'IFCROOF', 'IFCFOOTING', 'IFCPILE', 'IFCPLATE', 'IFCMEMBER', 'IFCCOVERING',
+    'IFCFURNISHINGELEMENT', 'IFCOPENINGELEMENT', 'IFCBUILDINGELEMENTPROXY',
+    'IFCFLOWSEGMENT', 'IFCFLOWTERMINAL', 'IFCFLOWFITTING', 'IFCDISTRIBUTIONELEMENT',
+    'IFCMATERIAL', 'IFCCURTAINWALL',
+}
+
+
+def _extract_ifc(raw):
+    """IFC (STEP) — текстовый формат. Передаём модели сводку, а не весь файл.
+
+    Сводка: заголовок файла, общее число сущностей и количество строительных
+    элементов по классам (стены, перекрытия, двери и т. д.).
+    """
+    text = _decode_text(raw)
+    header_match = re.search(r'HEADER;(.*?)ENDSEC;', text, re.S)
+    header = header_match.group(1).strip() if header_match else ''
+
+    entities = re.findall(r'=\s*(IFC[A-Z0-9]+)\s*\(', text)
+    total = len(entities)
+    building = Counter(name for name in entities if name in IFC_BUILDING_CLASSES)
+
+    lines = [f'Заголовок IFC-файла:\n{header}', f'Всего сущностей в файле: {total}',
+             'Строительные элементы по классам IFC:']
+    if building:
+        lines += [f'- {name}: {count}' for name, count in building.most_common()]
+    else:
+        lines.append('- строительные элементы не найдены')
+    return '\n'.join(lines)
+
+
+def extract_text(user_file: UserFile):
+    """Возвращает текст файла или None, если формат не поддерживается."""
+    name = user_file.file.name.lower()
+    user_file.file.open('rb')
+    try:
+        raw = user_file.file.read()
+    finally:
+        user_file.file.close()
+
+    try:
+        if name.endswith('.txt'):
+            text = _decode_text(raw)
+        elif name.endswith('.pdf'):
+            text = _extract_pdf(raw)
+        elif name.endswith('.docx'):
+            text = _extract_docx(raw)
+        elif name.endswith('.ifc'):
+            text = _extract_ifc(raw)
+        else:
+            return None
+    except Exception:
+        # Битый или защищённый файл — считаем, что текста нет.
+        return None
+
+    text = text.strip()
+    return text[:MAX_TEXT_CHARS] if text else None
+
+
+# ---------------------------------------------------------------------------
+# Анализ документа
+# ---------------------------------------------------------------------------
+
+SYSTEM_PROMPT = (
+    'Ты — помощник инженера-строителя в системе информационного сопровождения '
+    'строительства. Отвечай только на русском языке и только в формате JSON.'
+)
+
+ANALYSIS_PROMPT_TEMPLATE = """Проанализируй строительный документ и верни JSON со следующими полями:
+- "summary": краткое содержание документа в 3–5 предложениях;
+- "suggested_stage": один из кодов этапов: {stage_codes};
+- "stage_reason": короткое обоснование выбора этапа;
+- "keywords": список из 3–7 ключевых слов.
+
+Название файла: {title}
+
+Текст документа:
+\"\"\"
+{text}
+\"\"\"
+"""
+
+
+def _parse_json_object(raw_text):
+    """Достаёт JSON-объект из ответа модели (даже если вокруг есть лишний текст)."""
+    try:
+        data = json.loads(raw_text)
+    except json.JSONDecodeError:
+        match = re.search(r'\{.*\}', raw_text, re.S)
+        if not match:
+            raise AIServiceError('Модель вернула ответ без JSON.')
+        try:
+            data = json.loads(match.group(0))
+        except json.JSONDecodeError:
+            raise AIServiceError('Модель вернула некорректный JSON.')
+    if not isinstance(data, dict):
+        raise AIServiceError('Модель вернула JSON неожиданной структуры.')
+    return data
+
+
+def analyze_document(title, text, client=None):
+    """Возвращает словарь с кратким содержанием, этапом и ключевыми словами."""
+    client = client or OllamaClient()
+    prompt = ANALYSIS_PROMPT_TEMPLATE.format(
+        stage_codes=', '.join(STAGE_CODES), title=title, text=text
+    )
+    raw = client.generate(prompt, system=SYSTEM_PROMPT, json_mode=True)
+    data = _parse_json_object(raw)
+
+    suggested_stage = data.get('suggested_stage')
+    if suggested_stage not in STAGE_CODES:
+        suggested_stage = None
+
+    keywords = data.get('keywords') or []
+    if not isinstance(keywords, list):
+        keywords = [str(keywords)]
+
+    return {
+        'summary': str(data.get('summary', '')).strip(),
+        'suggested_stage': suggested_stage,
+        'stage_reason': str(data.get('stage_reason', '')).strip(),
+        'keywords': [str(k) for k in keywords][:7],
+        'model': client.model,
+    }

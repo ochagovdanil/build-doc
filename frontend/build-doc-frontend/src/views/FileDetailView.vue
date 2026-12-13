@@ -55,6 +55,25 @@
 				>
 			</p>
 		</div>
+		<div class="ai-section">
+			<h2>Анализ ИИ</h2>
+			<p class="ai-hint">Модель Qwen через Ollama составит краткое содержание и предложит этап строительства.</p>
+			<button @click="runAiAnalysis" class="ai-btn" :disabled="aiLoading">
+				{{ aiLoading ? 'Анализ...' : 'Проанализировать' }}
+			</button>
+			<div v-if="aiError" class="ai-error">{{ aiError }}</div>
+			<div v-if="aiResult" class="ai-result">
+				<p><strong>Краткое содержание:</strong> {{ aiResult.summary }}</p>
+				<p v-if="aiResult.suggested_stage">
+					<strong>Предлагаемый этап:</strong> {{ stageLabel(aiResult.suggested_stage) }}
+				</p>
+				<p v-if="aiResult.stage_reason"><strong>Обоснование:</strong> {{ aiResult.stage_reason }}</p>
+				<p v-if="aiResult.keywords?.length">
+					<strong>Ключевые слова:</strong> {{ aiResult.keywords.join(', ') }}
+				</p>
+				<p class="ai-model">Модель: {{ aiResult.model }}</p>
+			</div>
+		</div>
 		<div class="comments-section">
 			<h2>Комментарии</h2>
 			<form @submit.prevent="addComment" class="comment-form">
@@ -166,6 +185,30 @@ const downloadFile = async () => {
 		window.URL.revokeObjectURL(url);
 	} catch (e) {
 		alert('Ошибка при скачивании файла');
+	}
+};
+
+const aiLoading = ref(false);
+const aiResult = ref(null);
+const aiError = ref('');
+
+const runAiAnalysis = async () => {
+	aiLoading.value = true;
+	aiError.value = '';
+	aiResult.value = null;
+	try {
+		const token = localStorage.getItem('access');
+		const response = await axios.post(
+			`http://localhost:8000/api/files/ai/analyze/${route.params.id}/`,
+			{},
+			{ headers: { Authorization: `Bearer ${token}` } },
+		);
+		aiResult.value = response.data;
+	} catch (e) {
+		aiError.value =
+			e.response?.data?.error || 'Не удалось выполнить анализ. Проверьте, запущена ли Ollama.';
+	} finally {
+		aiLoading.value = false;
 	}
 };
 
@@ -447,6 +490,54 @@ h1 {
 	font-size: 14px;
 	color: #44474f;
 	line-height: 1.5;
+}
+
+/* AI */
+
+.ai-section {
+	margin-top: 32px;
+}
+
+.ai-hint {
+	font-size: 14px;
+	color: #5f6368;
+}
+
+.ai-btn {
+	height: 40px;
+	padding: 0 16px;
+	border-radius: 999px;
+	border: none;
+	background: #6750a4;
+	color: #fff;
+	font-size: 14px;
+	font-weight: 600;
+	cursor: pointer;
+}
+
+.ai-btn:disabled {
+	opacity: 0.6;
+	cursor: wait;
+}
+
+.ai-error {
+	margin-top: 12px;
+	color: #b3261e;
+	font-size: 14px;
+}
+
+.ai-result {
+	margin-top: 16px;
+	padding: 16px 20px;
+	background: #f7f2fa;
+	border-radius: 12px;
+	font-size: 14px;
+	line-height: 1.5;
+}
+
+.ai-model {
+	font-size: 12px;
+	color: #5f6368;
 }
 
 /* EMPTY */
