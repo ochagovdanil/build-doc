@@ -7,7 +7,7 @@ from django.test import TestCase, override_settings
 from rest_framework.test import APIClient
 
 from .ai import (
-    AIServiceError, OllamaClient, _extract_ifc, analyze_document, extract_text,
+    AIServiceError, OllamaClient, OpenRouterClient, _extract_ifc, analyze_document, extract_text,
 )
 from .models import UserFile
 
@@ -93,7 +93,7 @@ class AnalyzeEndpointTests(TestCase):
 
     def test_txt_file_is_analyzed(self):
         f = self._make_file('zapiska.txt', 'Пояснительная записка'.encode('utf-8'))
-        with mock.patch('files.ai_views.OllamaClient', return_value=FakeClient()):
+        with mock.patch('files.ai_views.get_ai_client', return_value=FakeClient()):
             response = self.client_api.post(f'/api/files/ai/analyze/{f.id}/')
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.data['suggested_stage'], 'design')
@@ -111,7 +111,7 @@ class AnalyzeEndpointTests(TestCase):
             def generate(self, *a, **kw):
                 raise AIServiceError('нет связи')
 
-        with mock.patch('files.ai_views.OllamaClient', return_value=Broken()):
+        with mock.patch('files.ai_views.get_ai_client', return_value=Broken()):
             response = self.client_api.post(f'/api/files/ai/analyze/{f.id}/')
         self.assertEqual(response.status_code, 503)
 
@@ -131,7 +131,7 @@ class AiStatusTests(TestCase):
         self.api.force_authenticate(self.user)
 
     def test_status_reports_unavailable_when_ollama_is_down(self):
-        with mock.patch('files.ai_views.OllamaClient') as cls:
+        with mock.patch('files.ai_views.get_ai_client') as cls:
             cls.return_value.is_available.return_value = False
             cls.return_value.model = 'qwen2.5:7b'
             cls.return_value.base_url = 'http://localhost:11434'
@@ -211,3 +211,50 @@ class EnvParsingTests(TestCase):
         with self.assertRaises(AIServiceError) as ctx:
             OllamaClient(base_url='ollama.com', model='m', api_key='k')
         self.assertIn('http://', str(ctx.exception))
+
+
+class OpenRouterClientTests(TestCase):
+    def _fake_response(self, content):
+        body = json.dumps({'choices': [{'message': {'content': content}}]}).encode('utf-8')
+        response = mock.MagicMock()
+        response.read.return_value = body
+        response.__enter__.return_value = response
+        return response
+
+    def test_request_goes_to_openrouter_with_key(self):
+        client = OpenRouterClient(model='qwen/qwen3.8-27b:free', api_key='or-key')
+        with mock.patch('urllib.request.urlopen', return_value=self._fake_response('{"summary": "x"}')) as urlopen:
+            answer = client.generate('привет', system='sys')
+        request = urlopen.call_args[0][0]
+        self.assertEqual(request.full_url, 'https://openrouter.ai/api/v1/chat/completions')
+        self.assertEqual(request.get_header('Authorization'), 'Bearer or-key')
+        sent = json.loads(request.data.decode('utf-8'))
+        self.assertEqual(sent['model'], 'qwen/qwen3.8-27b:free')
+        self.assertEqual(sent['messages'][0]['role'], 'system')
+        self.assertEqual(answer, '{"summary": "x"}')
+
+    def test_402_mentions_credits(self):
+        import io
+        import urllib.error
+        err = urllib.error.HTTPError('https://openrouter.ai', 402, 'Payment', {}, io.BytesIO(b'{}'))
+        client = OpenRouterClient(model='m', api_key='k')
+        with mock.patch('urllib.request.urlopen', side_effect=err):
+            with self.assertRaises(AIServiceError) as ctx:
+                client.generate('x')
+        self.assertIn('кредит', str(ctx.exception))
+
+    def test_is_available_depends_on_key(self):
+        self.assertTrue(OpenRouterClient(api_key='k').is_available())
+        self.assertFalse(OpenRouterClient(api_key='').is_available())
+
+
+class ProviderSelectionTests(TestCase):
+    def test_default_provider_is_ollama(self):
+        from . import ai
+        with mock.patch.object(ai, 'AI_PROVIDER', 'ollama'):
+            self.assertIsInstance(ai.get_ai_client(), OllamaClient)
+
+    def test_openrouter_provider_selected(self):
+        from . import ai
+        with mock.patch.object(ai, 'AI_PROVIDER', 'openrouter'):
+            self.assertIsInstance(ai.get_ai_client(), OpenRouterClient)

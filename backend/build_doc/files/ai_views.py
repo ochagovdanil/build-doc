@@ -3,7 +3,7 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from .ai import AIServiceError, OllamaClient, analyze_document, extract_text
+from .ai import AIServiceError, analyze_document, extract_text, get_ai_client
 from .models import UserFile
 
 
@@ -25,7 +25,7 @@ class FileAiAnalysisView(APIView):
             )
 
         try:
-            result = analyze_document(user_file.title, text, client=OllamaClient())
+            result = analyze_document(user_file.title, text, client=get_ai_client())
         except AIServiceError as exc:
             return Response({'error': str(exc)}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
 
@@ -37,7 +37,7 @@ class AiStatusView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
-        client = OllamaClient()
+        client = get_ai_client()
         return Response({
             'available': client.is_available(),
             'model': client.model,

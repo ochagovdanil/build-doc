@@ -125,6 +125,12 @@ class OllamaClient:
                     f'Модель «{self.model}» не найдена на сервере {self.base_url}. '
                     f'Проверьте OLLAMA_MODEL и OLLAMA_BASE_URL. Ответ сервера: {detail}'
                 )
+            if exc.code == 402:
+                raise AIServiceError(
+                    'Ollama требует оплаты или кредитов для этой модели (HTTP 402). '
+                    'Бесплатный аккаунт не даёт доступа к облачным моделям. '
+                    'Используйте AI_PROVIDER=openrouter или оформите подписку на ollama.com/plans.'
+                )
             if exc.code == 429:
                 raise AIServiceError('Превышен лимит запросов к Ollama. Попробуйте позже.')
             raise AIServiceError(f'Ollama вернула ошибку HTTP {exc.code}: {detail}')
@@ -134,6 +140,77 @@ class OllamaClient:
             raise AIServiceError('Ollama вернула некорректный ответ.')
 
         return body.get('response', '')
+
+
+OPENROUTER_BASE_URL = 'https://openrouter.ai/api/v1'
+OPENROUTER_MODEL = _env('OPENROUTER_MODEL', 'qwen/qwen3.8-27b:free') or 'qwen/qwen3.8-27b:free'
+OPENROUTER_API_KEY = _env('OPENROUTER_API_KEY')
+AI_PROVIDER = (_env('AI_PROVIDER', 'ollama') or 'ollama').lower()
+
+
+class OpenRouterClient:
+    """Клиент OpenRouter (OpenAI-совместимый API). Есть бесплатные модели Qwen с суффиксом :free.
+
+    Ключ создаётся на https://openrouter.ai/keys и передаётся в OPENROUTER_API_KEY.
+    """
+
+    def __init__(self, model=None, timeout=None, api_key=None):
+        self.base_url = OPENROUTER_BASE_URL
+        self.model = model or OPENROUTER_MODEL
+        self.timeout = timeout or OLLAMA_TIMEOUT
+        self.api_key = OPENROUTER_API_KEY if api_key is None else api_key
+
+    def is_available(self):
+        # Проверка сети здесь не нужна: ошибки ключа/лимитов придут при анализе.
+        return bool(self.api_key)
+
+    def generate(self, prompt, system=None, json_mode=False):
+        messages = []
+        if system:
+            messages.append({'role': 'system', 'content': system})
+        messages.append({'role': 'user', 'content': prompt})
+        payload = {'model': self.model, 'messages': messages, 'temperature': 0.2}
+
+        headers = {'Content-Type': 'application/json', 'Authorization': f'Bearer {self.api_key}'}
+        request = urllib.request.Request(
+            f'{self.base_url}/chat/completions',
+            data=json.dumps(payload).encode('utf-8'),
+            headers=headers,
+            method='POST',
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=self.timeout) as response:
+                body = json.loads(response.read().decode('utf-8'))
+        except urllib.error.HTTPError as exc:
+            detail = OllamaClient._error_detail(exc)
+            if exc.code in (401, 403):
+                raise AIServiceError(f'OpenRouter отклонил ключ (OPENROUTER_API_KEY). Ответ: {detail}')
+            if exc.code == 402:
+                raise AIServiceError(f'OpenRouter: недостаточно кредитов для модели. Ответ: {detail}')
+            if exc.code == 404:
+                raise AIServiceError(f'OpenRouter: модель «{self.model}» не найдена. Ответ: {detail}')
+            if exc.code == 429:
+                raise AIServiceError(
+                    'OpenRouter: превышен лимит бесплатных запросов (около 20 в минуту и 50 в сутки). '
+                    'Подождите и попробуйте снова.'
+                )
+            raise AIServiceError(f'OpenRouter вернул ошибку HTTP {exc.code}: {detail}')
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            raise AIServiceError(f'Не удалось подключиться к OpenRouter: {exc}')
+        except json.JSONDecodeError:
+            raise AIServiceError('OpenRouter вернул некорректный ответ.')
+
+        try:
+            return body['choices'][0]['message']['content'] or ''
+        except (KeyError, IndexError, TypeError):
+            raise AIServiceError('OpenRouter вернул ответ без текста.')
+
+
+def get_ai_client():
+    """Возвращает клиент выбранного провайдера: AI_PROVIDER=ollama (по умолчанию) или openrouter."""
+    if AI_PROVIDER == 'openrouter':
+        return OpenRouterClient()
+    return OllamaClient()
 
 
 # ---------------------------------------------------------------------------
@@ -269,7 +346,7 @@ def _parse_json_object(raw_text):
 
 def analyze_document(title, text, client=None):
     """Возвращает словарь с кратким содержанием, этапом и ключевыми словами."""
-    client = client or OllamaClient()
+    client = client or get_ai_client()
     prompt = ANALYSIS_PROMPT_TEMPLATE.format(
         stage_codes=', '.join(STAGE_CODES), title=title, text=text
     )
