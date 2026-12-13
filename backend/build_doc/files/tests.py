@@ -180,3 +180,19 @@ class OllamaCloudTests(TestCase):
         with mock.patch('urllib.request.urlopen') as urlopen:
             self.assertTrue(client.is_available())
         urlopen.assert_not_called()
+
+
+class OllamaErrorMessageTests(TestCase):
+    def test_404_mentions_model_and_server(self):
+        import io
+        import urllib.error
+        body = io.BytesIO(b'{"error":"model not found"}')
+        err = urllib.error.HTTPError('https://ollama.com/api/generate', 404, 'Not Found', {}, body)
+        client = OllamaClient(base_url='https://ollama.com', model='bad:model', api_key='k')
+        with mock.patch('urllib.request.urlopen', side_effect=err):
+            with self.assertRaises(AIServiceError) as ctx:
+                client.generate('привет')
+        message = str(ctx.exception)
+        self.assertIn('bad:model', message)
+        self.assertIn('https://ollama.com', message)
+        self.assertIn('model not found', message)

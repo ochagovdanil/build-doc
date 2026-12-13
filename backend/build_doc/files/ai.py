@@ -71,6 +71,14 @@ class OllamaClient:
         except (urllib.error.URLError, TimeoutError, OSError):
             return False
 
+    @staticmethod
+    def _error_detail(exc):
+        try:
+            body = exc.read().decode('utf-8', errors='ignore')
+            return json.loads(body).get('error', body)[:300]
+        except Exception:
+            return 'нет текста ошибки'
+
     def generate(self, prompt, system=None, json_mode=False):
         """Отправляет запрос в /api/generate и возвращает текст ответа."""
         payload = {
@@ -94,11 +102,19 @@ class OllamaClient:
             with urllib.request.urlopen(request, timeout=self.timeout) as response:
                 body = json.loads(response.read().decode('utf-8'))
         except urllib.error.HTTPError as exc:
+            detail = self._error_detail(exc)
             if exc.code in (401, 403):
-                raise AIServiceError('Ollama отклонила ключ доступа (OLLAMA_API_KEY). Проверьте ключ.')
+                raise AIServiceError(
+                    f'Ollama отклонила ключ доступа (OLLAMA_API_KEY). Проверьте ключ. Ответ сервера: {detail}'
+                )
+            if exc.code == 404:
+                raise AIServiceError(
+                    f'Модель «{self.model}» не найдена на сервере {self.base_url}. '
+                    f'Проверьте OLLAMA_MODEL и OLLAMA_BASE_URL. Ответ сервера: {detail}'
+                )
             if exc.code == 429:
                 raise AIServiceError('Превышен лимит запросов к Ollama. Попробуйте позже.')
-            raise AIServiceError(f'Ollama вернула ошибку HTTP {exc.code}.')
+            raise AIServiceError(f'Ollama вернула ошибку HTTP {exc.code}: {detail}')
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
             raise AIServiceError(f'Не удалось подключиться к Ollama ({self.base_url}): {exc}')
         except json.JSONDecodeError:
