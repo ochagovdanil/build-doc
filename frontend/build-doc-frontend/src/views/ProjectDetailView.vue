@@ -671,7 +671,8 @@ h2 {
 	}
 
 	.download-all-btn,
-	.export-btn {
+	.export-btn,
+	.ai-summary-btn {
 		width: 100%;
 	}
 
@@ -691,9 +692,23 @@ h2 {
 }
 /* AI SUMMARY */
 
+/* Кнопка саммари: та же форма, что у Excel и ZIP, но оранжевая */
 .ai-summary-btn {
-	background: #6750a4;
-	color: #fff;
+	height: 44px;
+	padding: 0 20px;
+	border-radius: 999px;
+	border: none;
+	font-weight: 600;
+	cursor: pointer;
+	transition: 0.2s;
+	background: #ea580c;
+	color: white;
+	box-shadow: 0 2px 6px rgba(234, 88, 12, 0.28);
+}
+
+.ai-summary-btn:hover:not(:disabled) {
+	background: #c2410c;
+	box-shadow: 0 6px 16px rgba(234, 88, 12, 0.3);
 }
 
 .ai-summary-btn:disabled {

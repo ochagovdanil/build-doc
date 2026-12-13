@@ -496,6 +496,7 @@ h1 {
 
 .ai-section {
 	margin-top: 32px;
+	margin-bottom: 40px;
 }
 
 .ai-hint {
