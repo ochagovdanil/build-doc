@@ -196,3 +196,18 @@ class OllamaErrorMessageTests(TestCase):
         self.assertIn('bad:model', message)
         self.assertIn('https://ollama.com', message)
         self.assertIn('model not found', message)
+
+
+class EnvParsingTests(TestCase):
+    def test_quotes_and_spaces_are_stripped(self):
+        import os
+        from . import ai
+        with mock.patch.dict(os.environ, {'OLLAMA_BASE_URL': '"https://ollama.com"  ',
+                                          'OLLAMA_MODEL': ' "gemma4:31b" '}):
+            self.assertEqual(ai._env('OLLAMA_BASE_URL'), 'https://ollama.com')
+            self.assertEqual(ai._env('OLLAMA_MODEL'), 'gemma4:31b')
+
+    def test_bad_scheme_gives_clear_error(self):
+        with self.assertRaises(AIServiceError) as ctx:
+            OllamaClient(base_url='ollama.com', model='m', api_key='k')
+        self.assertIn('http://', str(ctx.exception))

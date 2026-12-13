@@ -24,10 +24,17 @@ from collections import Counter
 
 from .models import UserFile
 
-OLLAMA_BASE_URL = os.environ.get('OLLAMA_BASE_URL', 'http://localhost:11434').rstrip('/')
-OLLAMA_MODEL = os.environ.get('OLLAMA_MODEL', 'qwen2.5:7b')
-OLLAMA_TIMEOUT = float(os.environ.get('OLLAMA_TIMEOUT', '120'))
-OLLAMA_API_KEY = os.environ.get('OLLAMA_API_KEY', '').strip()
+def _env(name, default=''):
+    """Читает переменную окружения и убирает пробелы и кавычки, которые часто
+    попадают в значение при вводе в cmd/PowerShell (например, set X="value")."""
+    value = os.environ.get(name, default)
+    return value.strip().strip('"\'').strip()
+
+
+OLLAMA_BASE_URL = (_env('OLLAMA_BASE_URL', 'http://localhost:11434') or 'http://localhost:11434').rstrip('/')
+OLLAMA_MODEL = _env('OLLAMA_MODEL', 'qwen2.5:7b') or 'qwen2.5:7b'
+OLLAMA_TIMEOUT = float(_env('OLLAMA_TIMEOUT', '120') or 120)
+OLLAMA_API_KEY = _env('OLLAMA_API_KEY')
 
 # Максимум символов текста документа, который передаём модели.
 MAX_TEXT_CHARS = 12000
@@ -44,7 +51,13 @@ class AIServiceError(Exception):
 
 class OllamaClient:
     def __init__(self, base_url=None, model=None, timeout=None, api_key=None):
-        self.base_url = (base_url or OLLAMA_BASE_URL).rstrip('/')
+        self.base_url = (base_url or OLLAMA_BASE_URL).strip().strip('"\'').rstrip('/')
+        if not self.base_url.startswith(('http://', 'https://')):
+            raise AIServiceError(
+                f'Некорректный адрес OLLAMA_BASE_URL: «{self.base_url}». '
+                'Адрес должен начинаться с http:// или https://, например https://ollama.com. '
+                'Проверьте переменные окружения в этом окне cmd.'
+            )
         self.model = model or OLLAMA_MODEL
         self.timeout = timeout or OLLAMA_TIMEOUT
         self.api_key = OLLAMA_API_KEY if api_key is None else api_key
